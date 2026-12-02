@@ -44,6 +44,10 @@ class RunBar(private val app: App) : RunSession.Listener {
     private var tabParams: WindowManager.LayoutParams? = null
     private var attached: RunSession? = null
 
+    /** Hauteur du bandeau à l'écran, pour dimensionner les fenêtres des applis ouvertes au-dessus. */
+    var lastBarHeightPx = 0
+        private set
+
     /** Bandeau rangé (seul l'onglet est visible). Revient à faux à chaque nouvelle séance. */
     private var tucked = false
     private var animating = false
@@ -86,7 +90,10 @@ class RunBar(private val app: App) : RunSession.Listener {
         removeTab()
         var v = view
         if (v == null) {
-            v = BarView(themed, onOpen = ::openRunScreen, onHide = ::tuck)
+            v = BarView(themed, onOpen = ::openRunScreen, onHide = ::tuck, onMedia = { MediaPickerActivity.show(app) })
+            v.addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
+                if (view.height > 0) lastBarHeightPx = view.height
+            }
             try {
                 wm.addView(v, overlayParams(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
             } catch (e: Exception) {
@@ -285,6 +292,7 @@ class BarView(
     ctx: Context,
     private val onOpen: () -> Unit,
     private val onHide: () -> Unit = {},
+    private val onMedia: () -> Unit = {},
 ) : LinearLayout(ctx) {
 
     private var session: RunSession? = null
@@ -303,6 +311,7 @@ class BarView(
     private val next: Button
     private val expand: Button
     private val hide: Button
+    private val media: Button
     private val stepBox: LinearLayout
     private val content: LinearLayout
 
@@ -385,7 +394,10 @@ class BarView(
         hide = small(Ui.button(ctx, "Masquer", primary = false) { onHide() }).apply {
             contentDescription = "Ranger le bandeau"
         }
-        val buttons = listOf(minus to 1f, plus to 1f, main to 1.4f, next to 1.2f, hide to 1.3f, expand to 0.9f)
+        media = small(Ui.button(ctx, "Médias", primary = false) { onMedia() }).apply {
+            contentDescription = "Ouvrir une appli de vidéo ou de musique"
+        }
+        val buttons = listOf(minus to 1f, plus to 1f, main to 1.4f, next to 1.2f, media to 1.2f, hide to 1.3f, expand to 0.9f)
         if (wide) {
             for ((b, _) in buttons) {
                 content.addView(b, Ui.lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {

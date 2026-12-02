@@ -14,6 +14,7 @@ import fr.tapissync.garmin.WorkoutSummary
 import fr.tapissync.run.RunSession
 import fr.tapissync.ui.BarView
 import fr.tapissync.ui.MainActivity
+import fr.tapissync.ui.MediaPickerActivity
 import fr.tapissync.ui.TabView
 import fr.tapissync.ui.PreviewActivity
 import fr.tapissync.ui.RunActivity
@@ -170,6 +171,27 @@ class ScreensTest {
         c2.restore()
         FileOutputStream(File(dir, "$name-range.png")).use { bmp2.compress(Bitmap.CompressFormat.PNG, 100, it) }
         s.release()
+    }
+
+    @Test
+    @Config(qualifiers = "w1280dp-h720dp-land-hdpi")
+    fun mediasTablette() {
+        val app = App.instance
+        val spm = shadowOf(app.packageManager)
+        val launcher = android.content.Intent(android.content.Intent.ACTION_MAIN).addCategory(android.content.Intent.CATEGORY_LAUNCHER)
+        listOf(
+            "com.netflix.mediaclient" to "Netflix", "com.google.android.youtube" to "YouTube",
+            "com.kinomap.training" to "Kinomap", "com.spotify.music" to "Spotify",
+            "deezer.android.app" to "Deezer", "com.amazon.avod.thirdpartyclient" to "Prime Video",
+            "com.android.chrome" to "Chrome", "com.google.android.gm" to "Gmail",
+        ).forEach { (pkg, label) ->
+            val ai = android.content.pm.ApplicationInfo().apply { packageName = pkg; nonLocalizedLabel = label }
+            val act = android.content.pm.ActivityInfo().apply {
+                packageName = pkg; name = "$pkg.Main"; applicationInfo = ai; nonLocalizedLabel = label
+            }
+            spm.addResolveInfoForIntent(launcher, android.content.pm.ResolveInfo().apply { activityInfo = act; nonLocalizedLabel = label })
+        }
+        capture(Robolectric.buildActivity(MediaPickerActivity::class.java).setup().get(), "tablette-medias")
     }
 
     @Test
