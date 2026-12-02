@@ -45,7 +45,8 @@ class App : Application() {
         fr.tapissync.ui.Ui.init(this)
         prefs = Prefs(this)
         garmin = GarminClient(prefs)
-        treadmill = TreadmillManager(this)
+        // Pendant une séance, on cherche le tapis sans limite de durée.
+        treadmill = TreadmillManager(this) { session != null }
         bar = fr.tapissync.ui.RunBar(this)
         notificationManager = getSystemService(NotificationManager::class.java)
         notificationManager.createNotificationChannel(

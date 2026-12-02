@@ -11,14 +11,19 @@ import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelUuid
+import android.os.SystemClock
 import fr.tapissync.AppLog
 import fr.tapissync.workout.MachineSpeedRange
 import java.util.UUID
@@ -30,7 +35,11 @@ import java.util.concurrent.CopyOnWriteArraySet
  * Les opérations GATT passent une par une dans une file, comme l'exige Android.
  */
 @SuppressLint("MissingPermission")
-class TreadmillManager(context: Context) {
+class TreadmillManager(
+    context: Context,
+    /** Vrai tant qu'il faut chercher le tapis sans limite de durée (séance en cours). */
+    private val keepSearching: () -> Boolean = { false },
+) {
 
     enum class State(val label: String) {
         DISCONNECTED("Déconnecté"),
@@ -82,6 +91,33 @@ class TreadmillManager(context: Context) {
     private var gatt: BluetoothGatt? = null
     private var wantConnected = false
     private var reconnectDelayMs = 2000L
+    private var searchStartedMs = 0L
+    private var autoScan: ScanCallback? = null
+
+    /** Appareils vus lors d'une recherche, avec le bon type d'adresse. */
+    private val scannedDevices = HashMap<String, BluetoothDevice>()
+
+    /** Bluetooth rallumé : on relance aussitôt la recherche du tapis. */
+    private val btReceiver = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, intent: Intent) {
+            val st = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)
+            if (st == BluetoothAdapter.STATE_ON && wantConnected && gatt == null) {
+                AppLog.add("BLE", "Bluetooth activé : recherche du tapis")
+                stopAutoScan()
+                scheduleReconnect(1500L)
+            }
+        }
+    }
+
+    init {
+        val f = IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ctx.registerReceiver(btReceiver, f, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("UnspecifiedRegisterReceiverFlag")
+            ctx.registerReceiver(btReceiver, f)
+        }
+    }
     private var controlGranted = false
 
     // ---------- Permissions ----------
@@ -109,9 +145,14 @@ class TreadmillManager(context: Context) {
         if (!hasPermissions()) return "Autorisation Bluetooth manquante."
         val scanner = adapter.bluetoothLeScanner ?: return "Scanner Bluetooth indisponible."
         stopScan()
+        // La recherche manuelle remplace la recherche automatique le temps de choisir.
+        stopAutoScan()
+        main.removeCallbacks(reconnectRunnable)
         val cb = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult) {
                 val dev = result.device
+                // On garde l'appareil trouvé : il porte le bon type d'adresse pour s'y connecter.
+                main.post { scannedDevices[dev.address.uppercase()] = dev }
                 val uuids = result.scanRecord?.serviceUuids.orEmpty()
                 val name = result.scanRecord?.deviceName ?: safeName(dev) ?: return
                 val item = ScanItem(dev.address, name, result.rssi, uuids.contains(ParcelUuid(Ftms.SERVICE)))
@@ -141,6 +182,8 @@ class TreadmillManager(context: Context) {
             adapter?.bluetoothLeScanner?.stopScan(cb)
         } catch (_: Exception) {
         }
+        // Recherche manuelle arrêtée sans choix : la recherche automatique reprend.
+        if (wantConnected && gatt == null) scheduleReconnect(1000L)
     }
 
     private fun safeName(dev: BluetoothDevice): String? = try {
@@ -157,38 +200,148 @@ class TreadmillManager(context: Context) {
             setState(State.DISCONNECTED, "Bluetooth indisponible ou autorisation manquante")
             return
         }
+        stopAutoScan()
+        main.removeCallbacks(reconnectRunnable)
         closeGatt()
         wantConnected = true
         reconnectDelayMs = 2000L
+        searchStartedMs = SystemClock.elapsedRealtime()
         deviceAddress = address
         deviceName = name ?: deviceName
-        openGatt(background = false)
+        val known = scannedDevices[address.uppercase()]
+        if (known != null) openGatt(known) else findAndConnect()
     }
 
     /**
-     * background = false : connexion directe (rapide, abandon au bout de ~30 s).
-     * background = true : connexion « en veille », sans délai : Android se connecte dès que
-     * le tapis est allumé, sans occuper la radio en continu.
+     * Le tapis utilise une adresse Bluetooth « aléatoire » : Android ne sait s'y connecter
+     * que s'il l'a vue récemment lors d'une recherche. On le cherche donc d'abord
+     * (10 s), puis on se connecte à l'appareil trouvé. Pas trouvé : nouvel essai 10 s plus tard.
      */
-    private fun openGatt(background: Boolean) {
+    private fun findAndConnect() {
+        if (!wantConnected || gatt != null || autoScan != null) return
+        val a = adapter
+        val address = deviceAddress ?: return
+        if (a == null || !hasPermissions()) {
+            setState(State.DISCONNECTED, "Bluetooth indisponible ou autorisation manquante")
+            return
+        }
+        if (giveUpIfTooLong()) return
+        val scanner = if (a.isEnabled) a.bluetoothLeScanner else null
+        if (scanner == null) {
+            setState(State.CONNECTING, "Bluetooth désactivé : active-le")
+            scheduleReconnect(10_000L)
+            return
+        }
+        setState(State.CONNECTING, "recherche du tapis…")
+        val filters = buildList {
+            add(ScanFilter.Builder().setServiceUuid(ParcelUuid(Ftms.SERVICE)).build())
+            deviceName?.let { add(ScanFilter.Builder().setDeviceName(it).build()) }
+            try {
+                add(
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        ScanFilter.Builder().setDeviceAddress(
+                            address,
+                            if (isRandomAddress(address)) BluetoothDevice.ADDRESS_TYPE_RANDOM else BluetoothDevice.ADDRESS_TYPE_PUBLIC,
+                        ).build()
+                    } else {
+                        ScanFilter.Builder().setDeviceAddress(address).build()
+                    },
+                )
+            } catch (_: IllegalArgumentException) {
+            }
+        }
+        val cb = object : ScanCallback() {
+            override fun onScanResult(callbackType: Int, result: ScanResult) {
+                val dev = result.device
+                if (!dev.address.equals(address, ignoreCase = true)) return
+                main.post {
+                    if (autoScan !== this) return@post
+                    stopAutoScan()
+                    scannedDevices[dev.address.uppercase()] = dev
+                    AppLog.add("BLE", "Tapis trouvé (signal ${result.rssi} dBm)")
+                    openGatt(dev)
+                }
+            }
+
+            override fun onScanFailed(errorCode: Int) {
+                main.post {
+                    if (autoScan !== this) return@post
+                    stopAutoScan()
+                    AppLog.add("BLE", "Recherche impossible (code $errorCode) : connexion directe")
+                    connectDirect()
+                }
+            }
+        }
+        autoScan = cb
+        val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
+        try {
+            scanner.startScan(filters, settings, cb)
+        } catch (e: Exception) {
+            autoScan = null
+            AppLog.add("BLE", "Recherche impossible (${e.message}) : connexion directe")
+            connectDirect()
+            return
+        }
+        main.removeCallbacks(scanTimeout)
+        main.postDelayed(scanTimeout, 10_000L)
+    }
+
+    private val scanTimeout = Runnable {
+        if (autoScan == null) return@Runnable
+        stopAutoScan()
+        AppLog.add("BLE", "Tapis introuvable : nouvel essai dans 10 s")
+        setState(State.CONNECTING, "tapis introuvable : allume-le")
+        scheduleReconnect(10_000L)
+    }
+
+    private fun stopAutoScan() {
+        main.removeCallbacks(scanTimeout)
+        val cb = autoScan ?: return
+        autoScan = null
+        try {
+            adapter?.bluetoothLeScanner?.stopScan(cb)
+        } catch (_: Exception) {
+        }
+    }
+
+    /** Sans recherche possible : connexion directe en précisant le type d'adresse. */
+    private fun connectDirect() {
+        val a = adapter ?: return
         val address = deviceAddress ?: return
         val device = try {
-            adapter?.getRemoteDevice(address)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && isRandomAddress(address)) {
+                a.getRemoteLeDevice(address, BluetoothDevice.ADDRESS_TYPE_RANDOM)
+            } else {
+                a.getRemoteDevice(address)
+            }
         } catch (e: IllegalArgumentException) {
-            null
-        } ?: run {
             setState(State.DISCONNECTED, "Adresse invalide")
             return
         }
+        openGatt(device)
+    }
+
+    /** Au bout de 10 min sans tapis et sans séance en cours, on arrête de chercher. */
+    private fun giveUpIfTooLong(): Boolean {
+        if (keepSearching()) return false
+        if (SystemClock.elapsedRealtime() - searchStartedMs < 10 * 60_000L) return false
+        wantConnected = false
+        AppLog.add("BLE", "Recherche arrêtée après 10 min")
+        setState(State.DISCONNECTED, "tapis introuvable : allume-le puis rouvre l'appli")
+        return true
+    }
+
+    private fun openGatt(device: BluetoothDevice) {
         if (deviceName == null) deviceName = safeName(device)
-        setState(State.CONNECTING, if (background) "en attente du tapis : allume-le" else null)
-        AppLog.add("BLE", "${if (background) "En attente de" else "Connexion à"} ${deviceName ?: address}")
-        gatt = device.connectGatt(ctx, background, gattCallback, BluetoothDevice.TRANSPORT_LE)
+        setState(State.CONNECTING, null)
+        AppLog.add("BLE", "Connexion à ${deviceName ?: device.address}")
+        gatt = device.connectGatt(ctx, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
     }
 
     fun disconnect() {
         wantConnected = false
         main.removeCallbacks(reconnectRunnable)
+        stopAutoScan()
         closeGatt()
         setState(State.DISCONNECTED, null)
     }
@@ -208,13 +361,13 @@ class TreadmillManager(context: Context) {
     }
 
     private val reconnectRunnable = Runnable {
-        if (wantConnected && state == State.DISCONNECTED) openGatt(background = true)
+        if (wantConnected && gatt == null) findAndConnect()
     }
 
-    private fun scheduleReconnect() {
+    private fun scheduleReconnect(delayMs: Long = reconnectDelayMs) {
         if (!wantConnected) return
         main.removeCallbacks(reconnectRunnable)
-        main.postDelayed(reconnectRunnable, reconnectDelayMs)
+        main.postDelayed(reconnectRunnable, delayMs)
     }
 
     private fun setState(s: State, msg: String?) {
@@ -572,6 +725,10 @@ class TreadmillManager(context: Context) {
         }
         if (current is Op.Read) completeCurrent()
     }
+
+    /** Adresse « aléatoire statique » : les deux premiers bits de l'octet de tête valent 1. */
+    private fun isRandomAddress(address: String): Boolean =
+        address.take(2).toIntOrNull(16)?.let { (it and 0xC0) == 0xC0 } ?: false
 
     private fun statusText(status: Int): String = when (status) {
         8 -> "signal perdu (code 8)"
