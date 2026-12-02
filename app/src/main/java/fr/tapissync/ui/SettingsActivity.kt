@@ -105,14 +105,14 @@ class SettingsActivity : Activity() {
         val c7 = Ui.card(this)
         c7.addView(Ui.label(this, "Pendant la séance", 21f))
         bar = Switch(this).apply {
-            text = "Bandeau en bas de l'écran quand tu ouvres une autre appli"
+            text = "Suivre la séance par-dessus les autres applis"
             setTextColor(Ui.TEXT)
             textSize = 16f
             isChecked = prefs.barEnabled
         }
         c7.addSpaced(bar, this, 12)
         c7.addSpaced(
-            Ui.text(this, "Le bandeau reste par-dessus Kinomap, Netflix ou YouTube et laisse le reste de l'écran utilisable. Sans lui, l'écran de séance passe en petite fenêtre flottante.", 14f, Ui.MUTED),
+            Ui.text(this, "Une fine ligne de progression en bas de l'écran et une petite pastille (vitesse, temps restant, étape) restent par-dessus Kinomap ou Netflix. Touche la pastille pour ouvrir le bandeau complet ; fais-la glisser pour la déplacer. Sans cette option, l'écran de séance passe en petite fenêtre flottante.", 14f, Ui.MUTED),
             this, 4,
         )
         overlayStatus = Ui.status(this)

@@ -14,7 +14,8 @@ import fr.tapissync.garmin.WorkoutSummary
 import fr.tapissync.run.RunSession
 import fr.tapissync.ui.BarView
 import fr.tapissync.ui.MainActivity
-import fr.tapissync.ui.TabView
+import fr.tapissync.ui.HudView
+import fr.tapissync.ui.StripView
 import fr.tapissync.ui.PreviewActivity
 import fr.tapissync.ui.RunActivity
 import fr.tapissync.ui.SettingsActivity
@@ -152,23 +153,44 @@ class ScreensTest {
         val dir = File("build/screens").apply { mkdirs() }
         FileOutputStream(File(dir, "$name.png")).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
 
-        // Même écran avec le bandeau rangé : seul l'onglet orange reste, en bas à droite.
-        val tab = TabView(ContextThemeWrapper(app, R.style.AppTheme), onTap = {}, onMoved = {})
-        tab.update(s)
-        tab.measure(
-            MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED),
-            MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED),
-        )
-        tab.layout(0, 0, tab.measuredWidth, tab.measuredHeight)
-        val bmp2 = Bitmap.createBitmap(dm.widthPixels, dm.heightPixels, Bitmap.Config.ARGB_8888)
-        val c2 = Canvas(bmp2)
-        c2.drawRect(0f, 0f, dm.widthPixels.toFloat(), dm.heightPixels.toFloat(), p)
-        c2.drawText("Vidéo Kinomap ou Netflix", dm.density * 32, dm.density * 56, label)
-        c2.save()
-        c2.translate(dm.widthPixels - tab.measuredWidth - dm.density * 24, (dm.heightPixels - tab.measuredHeight).toFloat())
-        tab.draw(c2)
-        c2.restore()
-        FileOutputStream(File(dir, "$name-range.png")).use { bmp2.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        // Forme discrète : ligne de progression en bas, pastille en haut à droite.
+        val themed = ContextThemeWrapper(app, R.style.AppTheme)
+        for (announce in listOf(false, true)) {
+            val hud = HudView(themed, onTap = {}, onMoved = { _, _ -> })
+            hud.update(s)
+            if (announce) hud.announceStep()
+            hud.measure(
+                MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED),
+                MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED),
+            )
+            hud.layout(0, 0, hud.measuredWidth, hud.measuredHeight)
+            val strip = StripView(themed)
+            strip.setPlan(s.engine.steps)
+            strip.position = strip.positionFor(s.engine.index, s.engine.stepProgress() ?: 0.0)
+            val stripH = (dm.density * 5).toInt()
+            strip.measure(
+                MeasureSpec.makeMeasureSpec(dm.widthPixels, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(stripH, MeasureSpec.EXACTLY),
+            )
+            strip.layout(0, 0, dm.widthPixels, stripH)
+            val bmp2 = Bitmap.createBitmap(dm.widthPixels, dm.heightPixels, Bitmap.Config.ARGB_8888)
+            val c2 = Canvas(bmp2)
+            c2.drawRect(0f, 0f, dm.widthPixels.toFloat(), dm.heightPixels.toFloat(), p)
+            c2.drawText("Vidéo Kinomap ou Netflix", dm.density * 32, dm.density * 56, label)
+            c2.save()
+            c2.translate(dm.widthPixels - hud.measuredWidth - dm.density * 24, dm.density * 24)
+            hud.draw(c2)
+            c2.restore()
+            c2.save()
+            c2.translate(0f, (dm.heightPixels - stripH).toFloat())
+            c2.saveLayerAlpha(0f, 0f, dm.widthPixels.toFloat(), stripH.toFloat(), (255 * 0.8f).toInt())
+            strip.draw(c2)
+            c2.restore()
+            c2.restore()
+            FileOutputStream(File(dir, if (announce) "$name-discret-etape.png" else "$name-discret.png")).use {
+                bmp2.compress(Bitmap.CompressFormat.PNG, 100, it)
+            }
+        }
         s.release()
     }
 

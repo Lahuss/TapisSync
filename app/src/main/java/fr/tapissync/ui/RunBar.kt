@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.text.TextUtils
 import android.util.TypedValue
@@ -23,14 +25,17 @@ import fr.tapissync.run.WorkoutEngine.Phase
 import fr.tapissync.workout.Format
 
 /**
- * Bandeau de séance affiché en bas de l'écran, par-dessus les autres applis
- * (Kinomap, Netflix…), quand l'écran de séance n'est pas au premier plan.
- * Il peut être rangé : il ne reste alors qu'un petit onglet orange avec la vitesse,
- * qui le fait revenir d'un appui et qu'on peut faire glisser le long du bord bas.
+ * Affichage de la séance par-dessus les autres applis (Kinomap, Netflix…) quand l'écran
+ * de séance n'est pas au premier plan. Deux formes :
+ * - discrète (par défaut) : une fine ligne de progression en bas de l'écran, que les appuis
+ *   traversent, et une petite pastille déplaçable (vitesse, temps restant, étape) qui
+ *   s'agrandit quelques secondes à chaque changement d'étape ;
+ * - complète : le bandeau avec ses boutons, ouvert d'un appui sur la pastille et rangé
+ *   tout seul après 15 s sans y toucher.
  */
 class RunBar(private val app: App) : RunSession.Listener {
 
-    /** Vrai quand l'écran de séance est visible : le bandeau est alors masqué. */
+    /** Vrai quand l'écran de séance est visible : rien n'est affiché par-dessus. */
     var activityVisible = false
         set(v) {
             field = v
@@ -39,18 +44,20 @@ class RunBar(private val app: App) : RunSession.Listener {
 
     private val wm = app.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val themed = ContextThemeWrapper(app, R.style.AppTheme)
+    private val main = Handler(Looper.getMainLooper())
     private var view: BarView? = null
-    private var tab: TabView? = null
-    private var tabParams: WindowManager.LayoutParams? = null
+    private var hud: HudView? = null
+    private var strip: StripView? = null
     private var attached: RunSession? = null
 
-    /** Bandeau rangé (seul l'onglet est visible). Revient à faux à chaque nouvelle séance. */
-    private var tucked = false
+    /** Forme discrète. Revient à vrai à chaque nouvelle séance. */
+    private var discreet = true
     private var animating = false
+    private var lastIndex = -1
 
     fun canDraw(): Boolean = Settings.canDrawOverlays(app)
 
-    /** Affiche le bandeau ou l'onglet selon la séance, l'écran visible et les réglages. */
+    /** Affiche la forme voulue selon la séance, l'écran visible et les réglages. */
     fun refresh() {
         val s = app.session
         if (s == null || activityVisible || !app.prefs.barEnabled || !canDraw()) {
@@ -59,7 +66,7 @@ class RunBar(private val app: App) : RunSession.Listener {
         }
         attach(s)
         if (animating) return
-        if (tucked) showTab() else showBar(animate = false)
+        if (discreet) showDiscreet() else showBar(animate = false)
     }
 
     private fun attach(s: RunSession) {
@@ -67,26 +74,34 @@ class RunBar(private val app: App) : RunSession.Listener {
         attached?.listeners?.remove(this)
         s.listeners.add(this)
         attached = s
-        tucked = false
+        discreet = true
+        lastIndex = s.engine.index
         view?.bind(s)
+        strip?.setPlan(s.engine.steps)
     }
 
-    private fun overlayParams(w: Int, h: Int, gravity: Int) = WindowManager.LayoutParams(
+    private fun overlayParams(w: Int, h: Int, gravity: Int, touchable: Boolean = true) = WindowManager.LayoutParams(
         w, h,
         WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
         // Ne prend ni le clavier ni les touches hors de la fenêtre : l'appli dessous reste utilisable.
-        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+            (if (touchable) 0 else WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE),
         PixelFormat.TRANSLUCENT,
     ).apply {
         this.gravity = gravity
         title = "TapisSync"
+        // Android ne laisse les appuis traverser une fenêtre d'une autre appli que si elle
+        // est assez transparente (0,8 au plus) : la ligne de progression reste donc à 0,8.
+        if (!touchable) alpha = 0.8f
     }
 
+    // ---------- Forme complète ----------
+
     private fun showBar(animate: Boolean) {
-        removeTab()
+        removeDiscreet()
         var v = view
         if (v == null) {
-            v = BarView(themed, onOpen = ::openRunScreen, onHide = ::tuck)
+            v = BarView(themed, onOpen = ::openRunScreen, onHide = ::toDiscreet, onInteract = ::scheduleAutoHide)
             try {
                 wm.addView(v, overlayParams(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
             } catch (e: Exception) {
@@ -106,33 +121,76 @@ class RunBar(private val app: App) : RunSession.Listener {
             }
         }
         v.update()
+        scheduleAutoHide()
     }
 
-    private fun showTab() {
+    /** Sans appui pendant 15 s, le bandeau complet laisse la place à la forme discrète. */
+    private val autoHide = Runnable {
+        val s = app.session
+        if (!discreet && s != null && s.engine.phase != Phase.FINISHED) toDiscreet()
+    }
+
+    private fun scheduleAutoHide() {
+        main.removeCallbacks(autoHide)
+        main.postDelayed(autoHide, 15_000L)
+    }
+
+    // ---------- Forme discrète ----------
+
+    private fun showDiscreet() {
         removeBar()
-        var t = tab
-        if (t == null) {
-            t = TabView(themed, onTap = { untuck() }, onMoved = { x -> app.prefs.tabOffset = x })
-            val lp = overlayParams(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.END)
-            lp.x = app.prefs.tabOffset.takeIf { it >= 0 } ?: Ui.dp(app, 24)
-            t.attachWindow(wm, lp)
+        val s = attached ?: return
+        if (strip == null) {
+            val st = StripView(themed)
+            st.setPlan(s.engine.steps)
             try {
-                wm.addView(t, lp)
+                wm.addView(
+                    st,
+                    overlayParams(WindowManager.LayoutParams.MATCH_PARENT, Ui.dp(app, 5), Gravity.BOTTOM, touchable = false),
+                )
+                strip = st
             } catch (e: Exception) {
-                AppLog.add("Bandeau", "Onglet impossible : ${e.message}")
-                return
+                AppLog.add("Bandeau", "Ligne de progression impossible : ${e.message}")
             }
-            tab = t
-            tabParams = lp
         }
-        attached?.let { t.update(it) }
+        if (hud == null) {
+            val h = HudView(themed, onTap = ::toFull, onMoved = { x, y ->
+                app.prefs.hudX = x
+                app.prefs.hudY = y
+            })
+            val lp = overlayParams(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END)
+            lp.x = app.prefs.hudX.takeIf { it >= 0 } ?: Ui.dp(app, 24)
+            lp.y = app.prefs.hudY.takeIf { it >= 0 } ?: Ui.dp(app, 24)
+            h.attachWindow(wm, lp)
+            try {
+                wm.addView(h, lp)
+                hud = h
+            } catch (e: Exception) {
+                AppLog.add("Bandeau", "Pastille impossible : ${e.message}")
+            }
+        }
+        updateDiscreet(s)
     }
 
-    /** Range le bandeau : il descend hors de l'écran et laisse place à l'onglet. */
-    private fun tuck() {
-        val v = view ?: return
-        if (animating) return
-        tucked = true
+    private fun updateDiscreet(s: RunSession) {
+        val e = s.engine
+        strip?.position = when (e.phase) {
+            Phase.READY -> 0.0
+            Phase.FINISHED -> 1.0
+            else -> strip?.positionFor(e.index, e.stepProgress() ?: (e.stepElapsedMs() / 60_000.0).coerceAtMost(0.95)) ?: 0.0
+        }
+        hud?.update(s)
+    }
+
+    /** Bandeau complet → forme discrète, en le faisant descendre hors de l'écran. */
+    private fun toDiscreet() {
+        main.removeCallbacks(autoHide)
+        val v = view
+        discreet = true
+        if (v == null || animating) {
+            refresh()
+            return
+        }
         animating = true
         v.animate().translationY(v.height.toFloat()).setDuration(180).withEndAction {
             animating = false
@@ -140,30 +198,34 @@ class RunBar(private val app: App) : RunSession.Listener {
         }.start()
     }
 
-    private fun untuck() {
+    private fun toFull() {
         if (animating) return
-        tucked = false
+        discreet = false
         if (app.session == null || activityVisible) return
         showBar(animate = true)
     }
 
-    private fun removeBar() {
-        val v = view ?: return
-        view = null
+    // ---------- Nettoyage ----------
+
+    private fun remove(v: View?) {
+        if (v == null) return
         try {
             wm.removeView(v)
         } catch (_: Exception) {
         }
     }
 
-    private fun removeTab() {
-        val t = tab ?: return
-        tab = null
-        tabParams = null
-        try {
-            wm.removeView(t)
-        } catch (_: Exception) {
-        }
+    private fun removeBar() {
+        main.removeCallbacks(autoHide)
+        remove(view)
+        view = null
+    }
+
+    private fun removeDiscreet() {
+        remove(hud)
+        hud = null
+        remove(strip)
+        strip = null
     }
 
     private fun removeAll() {
@@ -171,7 +233,7 @@ class RunBar(private val app: App) : RunSession.Listener {
         attached = null
         animating = false
         removeBar()
-        removeTab()
+        removeDiscreet()
     }
 
     override fun onUpdate() {
@@ -180,13 +242,18 @@ class RunBar(private val app: App) : RunSession.Listener {
             removeAll()
             return
         }
-        // Séance terminée : le bandeau revient pour afficher le bilan.
-        if (tucked && s.engine.phase == Phase.FINISHED) {
-            untuck()
+        val e = s.engine
+        // Séance terminée : le bandeau complet revient pour afficher le bilan.
+        if (discreet && e.phase == Phase.FINISHED) {
+            toFull()
             return
         }
+        if (e.index != lastIndex) {
+            lastIndex = e.index
+            if (e.phase == Phase.RUNNING) hud?.announceStep()
+        }
         view?.update()
-        tab?.update(s)
+        if (hud != null || strip != null) updateDiscreet(s)
     }
 
     private fun openRunScreen() {
@@ -197,31 +264,109 @@ class RunBar(private val app: App) : RunSession.Listener {
 }
 
 /**
- * Onglet orange affiché quand le bandeau est rangé : vitesse cible et flèche.
- * Un appui fait revenir le bandeau ; un glissement le déplace le long du bord bas.
+ * Ligne de progression de la séance, 5 dp de haut, en bas de l'écran.
+ * Partie faite en orange, étapes séparées par un petit espace, position actuelle en blanc.
+ * Elle ne reçoit aucun appui : ils passent à l'appli en dessous.
  */
-class TabView(
+class StripView(ctx: Context) : View(ctx) {
+    private var ends = DoubleArray(0)
+    private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+
+    var position = 0.0
+        set(v) {
+            if (kotlin.math.abs(field - v) > 0.0005) {
+                field = v
+                invalidate()
+            }
+        }
+
+    fun setPlan(steps: List<fr.tapissync.workout.PlannedStep>) {
+        val secs = steps.map { fr.tapissync.workout.SpeedPlanner.stepSeconds(it) }
+        val total = secs.sum().takeIf { it > 0 } ?: 1.0
+        var acc = 0.0
+        ends = DoubleArray(secs.size) { i -> acc += secs[i]; acc / total }
+        invalidate()
+    }
+
+    /** Position (0..1) pour l'étape [index] avancée de [fraction]. */
+    fun positionFor(index: Int, fraction: Double): Double {
+        if (ends.isEmpty()) return 0.0
+        val start = if (index <= 0) 0.0 else ends.getOrElse(index - 1) { 1.0 }
+        val end = ends.getOrElse(index) { 1.0 }
+        return (start + (end - start) * fraction.coerceIn(0.0, 1.0)).coerceIn(0.0, 1.0)
+    }
+
+    override fun onDraw(canvas: android.graphics.Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val gap = Ui.dp(context, 2).toFloat()
+        val px = (position * w).toFloat()
+        var start = 0f
+        for (end in ends) {
+            val x2 = (end * w).toFloat()
+            val segEnd = (x2 - gap).coerceAtLeast(start)
+            // Partie faite
+            if (px > start) {
+                paint.color = Ui.ACCENT
+                canvas.drawRect(start, 0f, minOf(px, segEnd), h, paint)
+            }
+            // Partie à venir
+            if (px < segEnd) {
+                paint.color = 0xCC3A1C08.toInt()
+                canvas.drawRect(maxOf(px, start), 0f, segEnd, h, paint)
+            }
+            start = x2
+        }
+        // Position actuelle
+        paint.color = 0xFFFFE0C2.toInt()
+        canvas.drawRect((px - gap).coerceAtLeast(0f), 0f, (px + gap).coerceAtMost(w), h, paint)
+    }
+}
+
+/**
+ * Pastille discrète : vitesse cible, temps ou distance restante, numéro d'étape.
+ * À chaque nouvelle étape elle affiche quelques secondes le nom de l'étape.
+ * Un appui ouvre le bandeau complet ; un glissement la déplace n'importe où.
+ */
+class HudView(
     ctx: Context,
     private val onTap: () -> Unit,
-    private val onMoved: (Int) -> Unit,
+    private val onMoved: (Int, Int) -> Unit,
 ) : LinearLayout(ctx) {
 
+    private val banner: TextView
     private val speed: TextView
+    private val remaining: TextView
+    private val step: TextView
     private var wm: WindowManager? = null
     private var lp: WindowManager.LayoutParams? = null
+    private val calm = Ui.ChamferDrawable(0xC0000000.toInt(), 0x99FF7A1A.toInt(), Ui.dp(ctx, 8).toFloat(), Ui.dp(ctx, 1.5f).toFloat())
+    private val bright = Ui.ChamferDrawable(0xE0000000.toInt(), Ui.ACCENT, Ui.dp(ctx, 8).toFloat(), Ui.dp(ctx, 2.5f).toFloat())
+    private var session: RunSession? = null
+    private val hideBanner = Runnable {
+        banner.visibility = View.GONE
+        background = calm
+    }
 
     init {
-        orientation = HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
-        background = Ui.ChamferDrawable(Ui.ACCENT, null, Ui.dp(ctx, 10).toFloat(), 0f)
-        val h = Ui.dp(ctx, 16)
-        setPadding(h, Ui.dp(ctx, 6), h, Ui.dp(ctx, 6))
-        minimumHeight = Ui.dp(ctx, 48)
+        orientation = VERTICAL
+        background = calm
+        val p = Ui.dp(ctx, 12)
+        setPadding(p, Ui.dp(ctx, 6), p, Ui.dp(ctx, 6))
         contentDescription = "Afficher le bandeau de séance"
-        speed = Ui.display(ctx, "--", 26f, Ui.ON_ACCENT)
-        addView(speed)
-        addView(Ui.label(ctx, " km/h", 15f, Ui.ON_ACCENT))
-        addView(Ui.label(ctx, "▲", 18f, Ui.ON_ACCENT).apply { setPadding(Ui.dp(ctx, 12), 0, 0, 0) })
+
+        banner = Ui.label(ctx, "", 18f, Ui.ACCENT).apply { visibility = View.GONE }
+        addView(banner)
+
+        val row = Ui.horizontal(ctx).apply { gravity = Gravity.BOTTOM }
+        speed = Ui.display(ctx, "--", 26f, Ui.ACCENT)
+        row.addView(speed)
+        row.addView(Ui.label(ctx, " km/h", 13f, Ui.MUTED).apply { setPadding(0, 0, 0, Ui.dp(ctx, 4)) })
+        remaining = Ui.display(ctx, "", 26f, Ui.TEXT).apply { setPadding(Ui.dp(ctx, 14), 0, 0, 0) }
+        row.addView(remaining)
+        step = Ui.label(ctx, "", 14f, Ui.MUTED).apply { setPadding(Ui.dp(ctx, 12), 0, 0, Ui.dp(ctx, 4)) }
+        row.addView(step)
+        addView(row)
     }
 
     fun attachWindow(wm: WindowManager, lp: WindowManager.LayoutParams) {
@@ -230,12 +375,39 @@ class TabView(
     }
 
     fun update(s: RunSession) {
+        session = s
         val e = s.engine
-        speed.text = if (e.phase == Phase.FINISHED) "--" else Format.kmh(e.targetKmh())
+        val finished = e.phase == Phase.FINISHED
+        speed.text = if (finished) "--" else Format.kmh(e.targetKmh())
+        remaining.text = when {
+            finished -> "Bravo"
+            e.phase == Phase.READY -> ""
+            e.phase == Phase.PAUSED -> "Pause"
+            e.stepRemainingS() != null -> Format.duration(Math.ceil(e.stepRemainingS()!!))
+            e.stepRemainingM() != null -> e.stepRemainingM()!!.let { m ->
+                if (m >= 1000) Format.distance(m) else "${Math.ceil(m).toInt()} m"
+            }
+            else -> Format.duration(e.stepElapsedMs() / 1000.0)
+        }
+        remaining.setTextColor(if (e.phase == Phase.PAUSED) Ui.WARN else Ui.TEXT)
+        step.text = if (finished || e.phase == Phase.READY) "" else "${e.index + 1}/${e.steps.size}"
+    }
+
+    /** Nouvelle étape : nom de l'étape affiché 6 s, contour orange vif. */
+    fun announceStep() {
+        val s = session ?: return
+        val cur = s.engine.current ?: return
+        banner.text = cur.title
+        banner.visibility = View.VISIBLE
+        background = bright
+        removeCallbacks(hideBanner)
+        postDelayed(hideBanner, 6000L)
     }
 
     private var downRawX = 0f
+    private var downRawY = 0f
     private var startX = 0
+    private var startY = 0
     private var dragging = false
 
     @android.annotation.SuppressLint("ClickableViewAccessibility")
@@ -244,17 +416,21 @@ class TabView(
         when (ev.actionMasked) {
             android.view.MotionEvent.ACTION_DOWN -> {
                 downRawX = ev.rawX
+                downRawY = ev.rawY
                 startX = params?.x ?: 0
+                startY = params?.y ?: 0
                 dragging = false
                 alpha = 0.85f
             }
             android.view.MotionEvent.ACTION_MOVE -> {
                 val dx = ev.rawX - downRawX
-                if (!dragging && kotlin.math.abs(dx) > Ui.dp(context, 8)) dragging = true
+                val dy = ev.rawY - downRawY
+                if (!dragging && kotlin.math.hypot(dx, dy) > Ui.dp(context, 8)) dragging = true
                 if (dragging && params != null) {
-                    // Gravité à droite : x se compte depuis le bord droit.
-                    val maxX = (resources.displayMetrics.widthPixels - width).coerceAtLeast(0)
-                    params.x = (startX - dx.toInt()).coerceIn(0, maxX)
+                    // Gravité en haut à droite : x se compte depuis le bord droit, y depuis le haut.
+                    val dm = resources.displayMetrics
+                    params.x = (startX - dx.toInt()).coerceIn(0, (dm.widthPixels - width).coerceAtLeast(0))
+                    params.y = (startY + dy.toInt()).coerceIn(0, (dm.heightPixels - height).coerceAtLeast(0))
                     try {
                         wm?.updateViewLayout(this, params)
                     } catch (_: Exception) {
@@ -263,7 +439,7 @@ class TabView(
             }
             android.view.MotionEvent.ACTION_UP -> {
                 alpha = 1f
-                if (dragging) params?.let { onMoved(it.x) } else performClick()
+                if (dragging) params?.let { onMoved(it.x, it.y) } else performClick()
             }
             android.view.MotionEvent.ACTION_CANCEL -> alpha = 1f
         }
@@ -285,6 +461,7 @@ class BarView(
     ctx: Context,
     private val onOpen: () -> Unit,
     private val onHide: () -> Unit = {},
+    private val onInteract: () -> Unit = {},
 ) : LinearLayout(ctx) {
 
     private var session: RunSession? = null
@@ -417,6 +594,12 @@ class BarView(
     }
 
     private var downY = 0f
+
+    /** Tout appui sur le bandeau repousse son rangement automatique. */
+    override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
+        if (ev.actionMasked == android.view.MotionEvent.ACTION_DOWN) onInteract()
+        return super.dispatchTouchEvent(ev)
+    }
 
     /** Glisser le bandeau vers le bas le range (les boutons gardent leurs propres appuis). */
     @android.annotation.SuppressLint("ClickableViewAccessibility")

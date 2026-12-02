@@ -108,7 +108,7 @@ class RunActivity : Activity(), RunSession.Listener {
         top.addView(stepCount)
         // Flèche descendante : passer en bandeau en bas de l'écran.
         toBarButton = Ui.button(this, "▼", primary = false) { goToBar() }.apply {
-            contentDescription = "Passer en bandeau"
+            contentDescription = "Passer en affichage discret"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
             minWidth = Ui.dp(this@RunActivity, 64)
             minimumWidth = Ui.dp(this@RunActivity, 64)
@@ -364,7 +364,7 @@ class RunActivity : Activity(), RunSession.Listener {
         when {
             barMode() -> moveTaskToBack(true)
             app.prefs.barEnabled -> AlertDialog.Builder(this)
-                .setTitle("Passer en bandeau")
+                .setTitle("Affichage discret")
                 .setMessage(
                     "Pour afficher TapisSync en bandeau par-dessus les autres applis, autorise l'affichage par-dessus les autres applis.\n\n" +
                         "Si l'option est grisée : Paramètres › Applis › TapisSync › menu ⋮ › Autoriser les paramètres restreints.",

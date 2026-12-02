@@ -55,10 +55,14 @@ class Prefs(context: Context) {
         get() = p.getBoolean("bar", true)
         set(v) = p.edit().putBoolean("bar", v).apply()
 
-    /** Distance de l'onglet du bandeau rangé au bord droit (px), -1 = position par défaut. */
-    var tabOffset: Int
-        get() = p.getInt("tab_offset", -1)
-        set(v) = p.edit().putInt("tab_offset", v).apply()
+    /** Position de la pastille discrète (px depuis le bord droit et le haut), -1 = par défaut. */
+    var hudX: Int
+        get() = p.getInt("hud_x", -1)
+        set(v) = p.edit().putInt("hud_x", v).apply()
+
+    var hudY: Int
+        get() = p.getInt("hud_y", -1)
+        set(v) = p.edit().putInt("hud_y", v).apply()
 
     /** Demande d'autorisation du bandeau déjà proposée une fois. */
     var overlayPrompted: Boolean
