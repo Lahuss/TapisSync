@@ -60,15 +60,6 @@ class Prefs(context: Context) {
         get() = p.getInt("tab_offset", -1)
         set(v) = p.edit().putInt("tab_offset", v).apply()
 
-    /** Dernières applis ouvertes depuis « Médias », la plus récente en premier. */
-    val recentMediaApps: List<String>
-        get() = p.getString("media_recent", "").orEmpty().split(',').filter { it.isNotBlank() }
-
-    fun addRecentMediaApp(pkg: String) {
-        val list = (listOf(pkg) + recentMediaApps.filter { it != pkg }).take(8)
-        p.edit().putString("media_recent", list.joinToString(",")).apply()
-    }
-
     /** Demande d'autorisation du bandeau déjà proposée une fois. */
     var overlayPrompted: Boolean
         get() = p.getBoolean("overlay_prompted", false)

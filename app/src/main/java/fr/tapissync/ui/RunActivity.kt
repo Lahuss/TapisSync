@@ -58,7 +58,6 @@ class RunActivity : Activity(), RunSession.Listener {
     private lateinit var endSummary: TextView
     private lateinit var pauseButton: Button
     private lateinit var toBarButton: Button
-    private lateinit var mediaButton: Button
 
     /** Éléments masqués en fenêtre incrustée. */
     private val fullOnly = mutableListOf<View>()
@@ -108,12 +107,6 @@ class RunActivity : Activity(), RunSession.Listener {
         stepCount = Ui.label(this, "", if (wideLayout) 22f else 18f, Ui.MUTED)
         top.addView(stepCount)
         // Flèche descendante : passer en bandeau en bas de l'écran.
-        mediaButton = Ui.button(this, "Médias", primary = false) { openMedia() }.apply {
-            contentDescription = "Ouvrir une appli de vidéo ou de musique"
-        }
-        top.addView(mediaButton, Ui.lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            marginStart = Ui.dp(this@RunActivity, 16)
-        })
         toBarButton = Ui.button(this, "▼", primary = false) { goToBar() }.apply {
             contentDescription = "Passer en bandeau"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
@@ -337,7 +330,6 @@ class RunActivity : Activity(), RunSession.Listener {
         endBox.visibility = if (!inPip && finished) View.VISIBLE else View.GONE
         pauseButton.text = if (e.phase == Phase.PAUSED) "Reprendre" else "Pause"
         toBarButton.visibility = if (finished) View.GONE else View.VISIBLE
-        mediaButton.visibility = if (finished) View.GONE else View.VISIBLE
         if (finished) {
             endSummary.text = "Séance terminée en ${Format.duration(e.totalElapsedMs() / 1000.0)} pour ${Format.distance(e.totalDistanceM)}.\n" +
                 "Pense à arrêter l'activité sur ta montre."
@@ -365,12 +357,6 @@ class RunActivity : Activity(), RunSession.Listener {
         app.bar.refresh()
         WorkoutService.stop(this)
         finish()
-    }
-
-    /** Médias : choix d'une appli, puis l'écran de séance passe en bandeau sous elle. */
-    private fun openMedia() {
-        MediaPickerActivity.show(this)
-        if (barMode()) moveTaskToBack(true)
     }
 
     /** Flèche ▼ : l'écran de séance laisse la place au bandeau en bas de l'écran. */

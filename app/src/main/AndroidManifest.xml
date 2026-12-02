@@ -23,14 +23,6 @@
 
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="true" />
 
-    <!-- Lister les applis installées pour les ouvrir depuis « Médias » -->
-    <queries>
-        <intent>
-            <action android:name="android.intent.action.MAIN" />
-            <category android:name="android.intent.category.LAUNCHER" />
-        </intent>
-    </queries>
-
     <application
         android:name=".App"
         android:allowBackup="false"
@@ -54,12 +46,6 @@
         <activity android:name=".garmin.LoginActivity" android:exported="false" />
         <activity android:name=".ui.TreadmillActivity" android:exported="false" />
         <activity android:name=".ui.PreviewActivity" android:exported="false" />
-        <activity
-            android:name=".ui.MediaPickerActivity"
-            android:exported="false"
-            android:excludeFromRecents="true"
-            android:taskAffinity=""
-            android:theme="@style/PickerTheme" />
         <activity android:name=".ui.SettingsActivity" android:exported="false"
             android:windowSoftInputMode="adjustResize" />
 
