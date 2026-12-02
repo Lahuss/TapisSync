@@ -236,18 +236,13 @@ class TreadmillManager(
         val filters = buildList {
             add(ScanFilter.Builder().setServiceUuid(ParcelUuid(Ftms.SERVICE)).build())
             deviceName?.let { add(ScanFilter.Builder().setDeviceName(it).build()) }
-            try {
-                add(
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        ScanFilter.Builder().setDeviceAddress(
-                            address,
-                            if (isRandomAddress(address)) BluetoothDevice.ADDRESS_TYPE_RANDOM else BluetoothDevice.ADDRESS_TYPE_PUBLIC,
-                        ).build()
-                    } else {
-                        ScanFilter.Builder().setDeviceAddress(address).build()
-                    },
-                )
-            } catch (_: IllegalArgumentException) {
+            // Le filtre par adresse ne vaut que pour une adresse publique ; pour une adresse
+            // aléatoire, le service FTMS et le nom suffisent, l'adresse est vérifiée à la réception.
+            if (!isRandomAddress(address)) {
+                try {
+                    add(ScanFilter.Builder().setDeviceAddress(address).build())
+                } catch (_: IllegalArgumentException) {
+                }
             }
         }
         val cb = object : ScanCallback() {
