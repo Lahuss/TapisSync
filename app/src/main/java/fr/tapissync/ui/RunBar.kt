@@ -637,7 +637,9 @@ class BarView(
             clipChildren = false
             clipToPadding = false
             val h = Ui.dp(ctx, 16)
-            setPadding(h, Ui.dp(ctx, 8), h, Ui.dp(ctx, 8))
+            // Mode cinéma : hauteur comptée au plus juste pour laisser la place à l'image.
+            val v = Ui.dp(ctx, if (cinema) 5 else 8)
+            setPadding(h, v, h, v)
         }
         if (cinema) {
             // Hauteur imposée par le cadre : le contenu est centré verticalement.
@@ -652,7 +654,7 @@ class BarView(
             gravity = Gravity.CENTER_VERTICAL
             if (cinema) {
                 val p = Ui.dp(ctx, 10)
-                setPadding(p, Ui.dp(ctx, 4), p, Ui.dp(ctx, 4))
+                setPadding(p, Ui.dp(ctx, 2), p, Ui.dp(ctx, 2))
             }
         }
         title = Ui.label(ctx, "", 20f, Ui.ACCENT).apply { singleLine() }
