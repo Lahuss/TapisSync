@@ -58,6 +58,7 @@ class RunActivity : Activity(), RunSession.Listener {
     private lateinit var endSummary: TextView
     private lateinit var pauseButton: Button
     private lateinit var toBarButton: Button
+    private lateinit var videoButton: Button
 
     /** Éléments masqués en fenêtre incrustée. */
     private val fullOnly = mutableListOf<View>()
@@ -65,6 +66,7 @@ class RunActivity : Activity(), RunSession.Listener {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        current = java.lang.ref.WeakReference(this)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         session = app.session
         if (session == null) {
@@ -106,6 +108,13 @@ class RunActivity : Activity(), RunSession.Listener {
         top.addView(stepLabel, Ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         stepCount = Ui.label(this, "", if (wideLayout) 22f else 18f, Ui.MUTED)
         top.addView(stepCount)
+        // Vidéo : ouvre Kinomap, Netflix… en 16:9 dans le cadre de séance.
+        videoButton = Ui.button(this, "Vidéo", primary = false) { openVideo() }.apply {
+            contentDescription = "Ouvrir une appli de vidéo ou de musique dans le cadre de séance"
+        }
+        top.addView(videoButton, Ui.lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            marginStart = Ui.dp(this@RunActivity, 16)
+        })
         // Flèche descendante : passer en bandeau en bas de l'écran.
         toBarButton = Ui.button(this, "▼", primary = false) { goToBar() }.apply {
             contentDescription = "Passer en affichage discret"
@@ -330,6 +339,8 @@ class RunActivity : Activity(), RunSession.Listener {
         endBox.visibility = if (!inPip && finished) View.VISIBLE else View.GONE
         pauseButton.text = if (e.phase == Phase.PAUSED) "Reprendre" else "Pause"
         toBarButton.visibility = if (finished) View.GONE else View.VISIBLE
+        videoButton.visibility = if (finished) View.GONE else View.VISIBLE
+        videoButton.text = if (app.bar.cinemaActive) "Vidéo ●" else "Vidéo"
         if (finished) {
             endSummary.text = "Séance terminée en ${Format.duration(e.totalElapsedMs() / 1000.0)} pour ${Format.distance(e.totalDistanceM)}.\n" +
                 "Pense à arrêter l'activité sur ta montre."
@@ -359,10 +370,44 @@ class RunActivity : Activity(), RunSession.Listener {
         finish()
     }
 
+    /** Vidéo : choix d'une appli, ouverte ensuite en 16:9 dans le cadre de séance. */
+    private fun openVideo() {
+        if (!barMode()) {
+            askOverlay()
+            return
+        }
+        CinemaPickerActivity.show(this)
+    }
+
+    /** L'écran de séance passe derrière ; en mode cinéma, l'appli revient à sa place dans le cadre. */
+    private fun toBackground() {
+        if (app.bar.cinemaActive && CinemaLauncher.bringBack(this)) return
+        moveTaskToBack(true)
+    }
+
+    private fun askOverlay() {
+        AlertDialog.Builder(this)
+            .setTitle("Affichage par-dessus les autres applis")
+            .setMessage(
+                "Pour suivre la séance pendant une vidéo, autorise TapisSync à s'afficher par-dessus les autres applis" +
+                    (if (!app.prefs.barEnabled) " et active « Suivre la séance par-dessus les autres applis » dans les réglages" else "") +
+                    ".\n\nSi l'option est grisée : Paramètres › Applis › TapisSync › menu ⋮ › Autoriser les paramètres restreints.",
+            )
+            .setPositiveButton("Autoriser") { _, _ ->
+                if (Settings.canDrawOverlays(this)) {
+                    startActivity(Intent(this, SettingsActivity::class.java))
+                } else {
+                    startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, android.net.Uri.parse("package:$packageName")))
+                }
+            }
+            .setNegativeButton("Annuler", null)
+            .show()
+    }
+
     /** Flèche ▼ : l'écran de séance laisse la place au bandeau en bas de l'écran. */
     private fun goToBar() {
         when {
-            barMode() -> moveTaskToBack(true)
+            barMode() -> toBackground()
             app.prefs.barEnabled -> AlertDialog.Builder(this)
                 .setTitle("Affichage discret")
                 .setMessage(
@@ -435,12 +480,26 @@ class RunActivity : Activity(), RunSession.Listener {
         onUpdate()
     }
 
+    override fun onDestroy() {
+        if (current?.get() === this) current = null
+        super.onDestroy()
+    }
+
+    companion object {
+        private var current: java.lang.ref.WeakReference<RunActivity>? = null
+
+        /** Fait passer l'écran de séance derrière, avant d'ouvrir une appli de vidéo. */
+        fun sendToBack() {
+            current?.get()?.let { if (!it.isFinishing) it.moveTaskToBack(true) }
+        }
+    }
+
     @Deprecated("API Activity simple, sans AndroidX")
     override fun onBackPressed() {
         val phase = session?.engine?.phase
         if ((phase == Phase.RUNNING || phase == Phase.PAUSED) && barMode()) {
-            // Retour : la séance continue, l'écran passe en bandeau.
-            moveTaskToBack(true)
+            // Retour : la séance continue, l'écran passe en bandeau (ou en cadre cinéma).
+            toBackground()
             return
         }
         if ((phase == Phase.RUNNING || phase == Phase.PAUSED) && pipSupported()) {

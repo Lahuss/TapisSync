@@ -13,8 +13,8 @@ android {
         applicationId = "fr.tapissync"
         minSdk = 26
         targetSdk = 35
-        versionCode = 13
-        versionName = "1.12"
+        versionCode = 14
+        versionName = "1.13"
     }
 
     signingConfigs {
@@ -56,6 +56,8 @@ kotlin {
 }
 
 dependencies {
+    // Accès à l'option cachée « fenêtre libre » d'Android pour ouvrir les applis vidéo en 16:9.
+    implementation("org.lsposed.hiddenapibypass:hiddenapibypass:6.1")
     testImplementation("junit:junit:4.13.2")
     // org.json réel pour les tests JVM (celui d'Android n'existe qu'à l'exécution sur l'appareil).
     testImplementation("org.json:json:20240303")

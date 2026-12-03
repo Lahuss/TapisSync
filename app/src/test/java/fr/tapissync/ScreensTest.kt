@@ -13,6 +13,9 @@ import fr.tapissync.ble.Ftms
 import fr.tapissync.garmin.WorkoutSummary
 import fr.tapissync.run.RunSession
 import fr.tapissync.ui.BarView
+import fr.tapissync.ui.Box
+import fr.tapissync.ui.CinemaGeometry
+import fr.tapissync.ui.PillarView
 import fr.tapissync.ui.MainActivity
 import fr.tapissync.ui.HudView
 import fr.tapissync.ui.StripView
@@ -192,6 +195,85 @@ class ScreensTest {
             }
         }
         s.release()
+    }
+
+    /** Cadre Cinéma : fenêtre 16:9 (barre de titre + vidéo factice), piliers et bandeau autour. */
+    private fun captureCinema(name: String) {
+        val app = App.instance
+        val w = workout()
+        val s = RunSession(app, w, SpeedPlanner.plan(w, app.prefs.speedSettings))
+        s.start()
+        var dist = 0
+        for (i in 0 until 700) {
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
+            val warm = i < 600
+            dist += if (warm) 2 else 3
+            s.onData(Ftms.TreadmillData(speedKmh = if (warm) 9.0 else 12.6, distanceM = dist))
+        }
+        val dm = app.resources.displayMetrics
+        val d = dm.density
+        val l = CinemaGeometry.compute(
+            dm.widthPixels, dm.heightPixels, 0, (24 * d).toInt(), 0, 0,
+            captionPx = (32 * d).toInt(), widthPct = CinemaGeometry.DEFAULT_WIDTH_PCT,
+            minBandPx = (68 * d).toInt(), minPillarPx = (56 * d).toInt(),
+        )
+        val themed = ContextThemeWrapper(app, R.style.AppTheme)
+        val dir = File("build/screens").apply { mkdirs() }
+
+        for (announce in listOf(false, true)) {
+            val bmp = Bitmap.createBitmap(dm.widthPixels, dm.heightPixels, Bitmap.Config.ARGB_8888)
+            val c = Canvas(bmp)
+            c.drawColor(0xFF000000.toInt())
+            val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF9AA0A6.toInt(); textSize = 14 * d }
+            c.drawText("12:34", 16 * d, 17 * d, text)
+            // Barre de titre de la fenêtre (dessinée par Android)
+            val caption = Paint().apply { color = 0xFF26292E.toInt() }
+            c.drawRect(l.window.left.toFloat(), l.window.top.toFloat(), l.window.right.toFloat(), l.video.top.toFloat(), caption)
+            text.color = 0xFFC9CDD2.toInt()
+            c.drawText("Kinomap", l.window.left + 12 * d, l.window.top + 21 * d, text)
+            // Vidéo factice
+            val video = Paint().apply {
+                shader = LinearGradient(
+                    l.video.left.toFloat(), l.video.top.toFloat(), l.video.right.toFloat(), l.video.bottom.toFloat(),
+                    0xFF2B4A63.toInt(), 0xFF0E1A24.toInt(), Shader.TileMode.CLAMP,
+                )
+            }
+            c.drawRect(l.video.left.toFloat(), l.video.top.toFloat(), l.video.right.toFloat(), l.video.bottom.toFloat(), video)
+            val big = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x88FFFFFF.toInt(); textSize = 26 * d; textAlign = Paint.Align.CENTER }
+            val cx = (l.video.left + l.video.right) / 2f
+            val cy = (l.video.top + l.video.bottom) / 2f
+            c.drawText("Vidéo Kinomap ou Netflix", cx, cy, big)
+            big.textSize = 16 * d
+            c.drawText("16:9 · ${l.video.width} × ${l.video.height} px", cx, cy + 28 * d, big)
+
+            fun place(v: android.view.View, b: Box) {
+                v.measure(
+                    MeasureSpec.makeMeasureSpec(b.width, MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(b.height, MeasureSpec.EXACTLY),
+                )
+                v.layout(0, 0, b.width, b.height)
+                c.save()
+                c.translate(b.left.toFloat(), b.top.toFloat())
+                v.draw(c)
+                c.restore()
+            }
+            place(PillarView(themed, PillarView.Kind.SPEED).apply { update(s) }, l.left)
+            place(PillarView(themed, PillarView.Kind.REMAINING).apply { update(s) }, l.right)
+            val band = BarView(themed, onOpen = {}, cinema = true)
+            band.bind(s)
+            if (announce) band.announceStep()
+            place(band, l.band)
+            FileOutputStream(File(dir, if (announce) "$name-etape.png" else "$name.png")).use {
+                bmp.compress(Bitmap.CompressFormat.PNG, 100, it)
+            }
+        }
+        s.release()
+    }
+
+    @Test
+    @Config(qualifiers = "w1280dp-h720dp-land-hdpi")
+    fun cinemaTablette() {
+        captureCinema("tablette-cinema")
     }
 
     @Test

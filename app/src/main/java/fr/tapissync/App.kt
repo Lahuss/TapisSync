@@ -32,6 +32,9 @@ class App : Application() {
     lateinit var bar: fr.tapissync.ui.RunBar
         private set
 
+    /** Réception du résultat de la fenêtre de test du mode cinéma. */
+    var probeListener: ((fr.tapissync.ui.ProbeResult) -> Unit)? = null
+
     /** Séance choisie, transmise à l'écran d'aperçu. */
     var selectedWorkout: Workout? = null
 

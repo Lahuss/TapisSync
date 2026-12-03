@@ -26,12 +26,14 @@ import fr.tapissync.workout.Format
 
 /**
  * Affichage de la séance par-dessus les autres applis (Kinomap, Netflix…) quand l'écran
- * de séance n'est pas au premier plan. Deux formes :
+ * de séance n'est pas au premier plan. Trois formes :
  * - discrète (par défaut) : une fine ligne de progression en bas de l'écran, que les appuis
  *   traversent, et une petite pastille déplaçable (vitesse, temps restant, étape) qui
  *   s'agrandit quelques secondes à chaque changement d'étape ;
  * - complète : le bandeau avec ses boutons, ouvert d'un appui sur la pastille et rangé
- *   tout seul après 15 s sans y toucher.
+ *   tout seul après 15 s sans y toucher ;
+ * - cinéma : quand TapisSync a ouvert une appli dans une fenêtre 16:9, un cadre l'entoure
+ *   (pilier vitesse à gauche, pilier reste de l'étape à droite, bandeau en bas).
  */
 class RunBar(private val app: App) : RunSession.Listener {
 
@@ -50,6 +52,20 @@ class RunBar(private val app: App) : RunSession.Listener {
     private var strip: StripView? = null
     private var attached: RunSession? = null
 
+    // Cadre Cinéma
+    private var cinemaFor: RunSession? = null
+    var cinemaPackage: String? = null
+        private set
+    var cinemaLayout: CinemaLayout? = null
+        private set
+    private var band: BarView? = null
+    private var leftPillar: PillarView? = null
+    private var rightPillar: PillarView? = null
+
+    /** Vrai si une appli a été ouverte dans le cadre Cinéma pendant la séance en cours. */
+    val cinemaActive: Boolean
+        get() = cinemaFor != null && cinemaFor === app.session && cinemaLayout != null
+
     /** Forme discrète. Revient à vrai à chaque nouvelle séance. */
     private var discreet = true
     private var animating = false
@@ -65,8 +81,31 @@ class RunBar(private val app: App) : RunSession.Listener {
             return
         }
         attach(s)
+        if (cinemaActive) {
+            showCinema()
+            return
+        }
+        removeCinema()
         if (animating) return
         if (discreet) showDiscreet() else showBar(animate = false)
+    }
+
+    /** Une appli vient d'être ouverte dans la fenêtre [layout] : le cadre l'entoure. */
+    fun startCinema(pkg: String, layout: CinemaLayout) {
+        cinemaFor = app.session
+        cinemaPackage = pkg
+        cinemaLayout = layout
+        removeCinema()
+        refresh()
+    }
+
+    /** Fin du mode cinéma : retour à l'affichage discret. */
+    fun stopCinema() {
+        cinemaFor = null
+        cinemaPackage = null
+        cinemaLayout = null
+        removeCinema()
+        refresh()
     }
 
     private fun attach(s: RunSession) {
@@ -93,6 +132,75 @@ class RunBar(private val app: App) : RunSession.Listener {
         // Android ne laisse les appuis traverser une fenêtre d'une autre appli que si elle
         // est assez transparente (0,8 au plus) : la ligne de progression reste donc à 0,8.
         if (!touchable) alpha = 0.8f
+    }
+
+    // ---------- Cadre Cinéma ----------
+
+    /** Fenêtre posée à un endroit précis de l'écran, en pixels, sans tenir compte des barres système. */
+    private fun frameParams(b: Box) = WindowManager.LayoutParams(
+        b.width, b.height,
+        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+        PixelFormat.OPAQUE,
+    ).apply {
+        gravity = Gravity.TOP or Gravity.LEFT
+        x = b.left
+        y = b.top
+        title = "TapisSync cadre"
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            fitInsetsTypes = 0
+            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        } else if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
+    }
+
+    private fun addFrame(v: View, b: Box): Boolean {
+        if (b.width <= 0 || b.height <= 0) return false
+        return try {
+            wm.addView(v, frameParams(b))
+            true
+        } catch (e: Exception) {
+            AppLog.add("Cinéma", "Cadre impossible : ${e.message}")
+            false
+        }
+    }
+
+    private fun showCinema() {
+        removeBar()
+        removeDiscreet()
+        val s = attached ?: return
+        val l = cinemaLayout ?: return
+        if (leftPillar == null) {
+            val v = PillarView(themed, PillarView.Kind.SPEED)
+            if (addFrame(v, l.left)) leftPillar = v
+        }
+        if (rightPillar == null) {
+            val v = PillarView(themed, PillarView.Kind.REMAINING)
+            if (addFrame(v, l.right)) rightPillar = v
+        }
+        if (band == null) {
+            val v = BarView(themed, onOpen = ::openRunScreen, cinema = true)
+            v.bind(s)
+            if (addFrame(v, l.band)) band = v
+        }
+        updateCinema(s)
+    }
+
+    private fun updateCinema(s: RunSession) {
+        band?.update()
+        leftPillar?.update(s)
+        rightPillar?.update(s)
+    }
+
+    private fun removeCinema() {
+        remove(band)
+        band = null
+        remove(leftPillar)
+        leftPillar = null
+        remove(rightPillar)
+        rightPillar = null
     }
 
     // ---------- Forme complète ----------
@@ -234,6 +342,7 @@ class RunBar(private val app: App) : RunSession.Listener {
         animating = false
         removeBar()
         removeDiscreet()
+        removeCinema()
     }
 
     override fun onUpdate() {
@@ -243,12 +352,22 @@ class RunBar(private val app: App) : RunSession.Listener {
             return
         }
         val e = s.engine
+        val stepChanged = e.index != lastIndex
+        if (band != null || leftPillar != null) {
+            // Cadre Cinéma : il reste en place jusqu'au bout, bilan compris.
+            if (stepChanged) {
+                lastIndex = e.index
+                if (e.phase == Phase.RUNNING) band?.announceStep()
+            }
+            updateCinema(s)
+            return
+        }
         // Séance terminée : le bandeau complet revient pour afficher le bilan.
         if (discreet && e.phase == Phase.FINISHED) {
             toFull()
             return
         }
-        if (e.index != lastIndex) {
+        if (stepChanged) {
             lastIndex = e.index
             if (e.phase == Phase.RUNNING) hud?.announceStep()
         }
@@ -456,12 +575,15 @@ class HudView(
 /**
  * Contenu du bandeau. Séparé de la fenêtre pour pouvoir le dessiner dans les tests.
  * Étape, vitesse, temps restant, profil LED, boutons, et flèche ▲ vers le plein écran.
+ * En mode cinéma ([cinema]), la vitesse et le reste de l'étape sont dans les piliers :
+ * le bandeau ne garde que l'étape, la suivante, le profil et les boutons.
  */
 class BarView(
     ctx: Context,
     private val onOpen: () -> Unit,
     private val onHide: () -> Unit = {},
     private val onInteract: () -> Unit = {},
+    private val cinema: Boolean = false,
 ) : LinearLayout(ctx) {
 
     private var session: RunSession? = null
@@ -485,7 +607,7 @@ class BarView(
 
     init {
         orientation = VERTICAL
-        setBackgroundColor(0xF2000000.toInt())
+        setBackgroundColor(if (cinema) Ui.BG else 0xF2000000.toInt())
         isClickable = true
         // Le halo orange de la vitesse doit pouvoir déborder de son cadre sans être coupé.
         clipChildren = false
@@ -505,15 +627,27 @@ class BarView(
             val h = Ui.dp(ctx, 16)
             setPadding(h, Ui.dp(ctx, 8), h, Ui.dp(ctx, 8))
         }
-        addView(content, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        if (cinema) {
+            // Hauteur imposée par le cadre : le contenu est centré verticalement.
+            content.gravity = Gravity.CENTER_VERTICAL
+            addView(content, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+        } else {
+            addView(content, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        }
 
         // Étape en cours
-        stepBox = Ui.vertical(ctx)
+        stepBox = Ui.vertical(ctx).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            if (cinema) {
+                val p = Ui.dp(ctx, 10)
+                setPadding(p, Ui.dp(ctx, 4), p, Ui.dp(ctx, 4))
+            }
+        }
         title = Ui.label(ctx, "", 20f, Ui.ACCENT).apply { singleLine() }
         sub = Ui.text(ctx, "", 14f, Ui.MUTED).apply { singleLine() }
         stepBox.addView(title)
         stepBox.addView(sub)
-        content.addView(stepBox, Ui.lp(Ui.dp(ctx, if (wide) 260 else 150), ViewGroup.LayoutParams.WRAP_CONTENT))
+        content.addView(stepBox, Ui.lp(Ui.dp(ctx, if (cinema && wide) 340 else if (wide) 260 else 150), ViewGroup.LayoutParams.WRAP_CONTENT))
 
         // Vitesse cible
         val speedRow = Ui.horizontal(ctx).apply {
@@ -528,7 +662,7 @@ class BarView(
         speedUnit = Ui.label(ctx, "km/h", 16f, Ui.MUTED).apply { setPadding(0, 0, 0, Ui.dp(ctx, 8)) }
         speedRow.addView(speed)
         speedRow.addView(speedUnit)
-        content.addView(speedRow, Ui.lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+        if (!cinema) content.addView(speedRow, Ui.lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             marginStart = Ui.dp(ctx, 8)
         })
 
@@ -538,7 +672,7 @@ class BarView(
         remainingLabel = Ui.text(ctx, "", 13f, Ui.MUTED)
         restBox.addView(remaining)
         restBox.addView(remainingLabel)
-        content.addView(restBox, Ui.lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+        if (!cinema) content.addView(restBox, Ui.lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             marginStart = Ui.dp(ctx, 20)
         })
 
@@ -562,7 +696,8 @@ class BarView(
         hide = small(Ui.button(ctx, "Masquer", primary = false) { onHide() }).apply {
             contentDescription = "Ranger le bandeau"
         }
-        val buttons = listOf(minus to 1f, plus to 1f, main to 1.4f, next to 1.2f, hide to 1.3f, expand to 0.9f)
+        val buttons = if (cinema) listOf(minus to 1f, plus to 1f, main to 1.4f, next to 1.2f, expand to 0.9f)
+        else listOf(minus to 1f, plus to 1f, main to 1.4f, next to 1.2f, hide to 1.3f, expand to 0.9f)
         if (wide) {
             for ((b, _) in buttons) {
                 content.addView(b, Ui.lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
@@ -594,6 +729,15 @@ class BarView(
     }
 
     private var downY = 0f
+    private val flash = Ui.ChamferDrawable(Ui.ACCENT_DARK, Ui.ACCENT, Ui.dp(ctx, 8).toFloat(), Ui.dp(ctx, 2).toFloat())
+    private val unflash = Runnable { stepBox.background = null }
+
+    /** Nouvelle étape (mode cinéma) : le bloc de l'étape s'éclaire en orange pendant 6 s. */
+    fun announceStep() {
+        stepBox.background = flash
+        removeCallbacks(unflash)
+        postDelayed(unflash, 6000L)
+    }
 
     /** Tout appui sur le bandeau repousse son rangement automatique. */
     override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
@@ -607,7 +751,7 @@ class BarView(
         when (ev.actionMasked) {
             android.view.MotionEvent.ACTION_DOWN -> downY = ev.rawY
             android.view.MotionEvent.ACTION_UP ->
-                if (ev.rawY - downY > Ui.dp(context, 40)) onHide()
+                if (!cinema && ev.rawY - downY > Ui.dp(context, 40)) onHide()
         }
         return true
     }
@@ -661,6 +805,9 @@ class BarView(
             notice != null -> notice
             finished -> "${Format.duration(e.totalElapsedMs() / 1000.0)}, ${Format.distance(e.totalDistanceM)}"
             e.phase == Phase.READY -> "Prêt à démarrer"
+            cinema && nx == null -> "Dernière étape"
+            cinema && nx != null ->
+                "Ensuite : ${nx.title.lowercase()}, ${Format.endCondition(nx.step.end)} à ${Format.kmh(nx.speedKmh)} km/h"
             nx == null -> "Étape ${e.index + 1} sur ${e.steps.size}, dernière étape"
             else -> "Étape ${e.index + 1} sur ${e.steps.size}, ensuite ${nx.title.lowercase()} à ${Format.kmh(nx.speedKmh)} km/h"
         }

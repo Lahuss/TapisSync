@@ -64,6 +64,37 @@ class Prefs(context: Context) {
         get() = p.getInt("hud_y", -1)
         set(v) = p.edit().putInt("hud_y", v).apply()
 
+    // ---------- Mode cinéma ----------
+
+    /** Largeur de la vidéo en mode cinéma, en % de la largeur de l'écran. */
+    var cinemaWidthPct: Int
+        get() = p.getInt("cinema_pct", fr.tapissync.ui.CinemaGeometry.DEFAULT_WIDTH_PCT)
+        set(v) = p.edit().putInt("cinema_pct", v).apply()
+
+    /** Hauteur mesurée de la barre de titre des fenêtres libres (px), -1 = pas encore mesurée. */
+    var cinemaCaptionPx: Int
+        get() = p.getInt("cinema_caption", -1)
+        set(v) = p.edit().putInt("cinema_caption", v).apply()
+
+    /** Résultat du dernier test des fenêtres libres : -1 = jamais testé, 0 = refusé, 1 = accepté. */
+    var cinemaFreeform: Int
+        get() = p.getInt("cinema_freeform", -1)
+        set(v) = p.edit().putInt("cinema_freeform", v).apply()
+
+    /** Compte rendu lisible du dernier test. */
+    var cinemaTestInfo: String?
+        get() = p.getString("cinema_info", null)
+        set(v) = p.edit().putString("cinema_info", v).apply()
+
+    /** Dernières applis ouvertes depuis « Vidéo », la plus récente en premier. */
+    val recentMediaApps: List<String>
+        get() = p.getString("media_recent", "").orEmpty().split(',').filter { it.isNotBlank() }
+
+    fun addRecentMediaApp(pkg: String) {
+        val list = (listOf(pkg) + recentMediaApps.filter { it != pkg }).take(8)
+        p.edit().putString("media_recent", list.joinToString(",")).apply()
+    }
+
     /** Demande d'autorisation du bandeau déjà proposée une fois. */
     var overlayPrompted: Boolean
         get() = p.getBoolean("overlay_prompted", false)

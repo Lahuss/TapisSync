@@ -38,6 +38,9 @@ class SettingsActivity : Activity() {
     private lateinit var overlayStatus: Ui.StatusLine
     private lateinit var overlayButton: android.widget.Button
     private lateinit var voice: Switch
+    private lateinit var cinemaSize: SeekBar
+    private lateinit var cinemaSizeLabel: TextView
+    private lateinit var cinemaStatus: Ui.StatusLine
     private lateinit var beep: Switch
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -127,6 +130,44 @@ class SettingsActivity : Activity() {
         )
         root.addSpaced(c7, this, 12)
 
+        // Mode cinéma
+        val c8 = Ui.card(this)
+        c8.addView(Ui.label(this, "Vidéo en mode cinéma", 21f))
+        c8.addSpaced(
+            Ui.text(this, "Le bouton Vidéo de l'écran de séance ouvre Kinomap, Netflix… dans une fenêtre 16:9 entourée de la vitesse, du reste de l'étape et des boutons. La fenêtre est calée sur le format de l'image : elle n'est jamais déformée.", 14f, Ui.MUTED),
+            this, 4,
+        )
+        cinemaSizeLabel = Ui.text(this, "", 15f, Ui.ACCENT, bold = true)
+        c8.addSpaced(cinemaSizeLabel, this, 12)
+        cinemaSize = SeekBar(this).apply {
+            min = CinemaGeometry.MIN_WIDTH_PCT
+            max = CinemaGeometry.MAX_WIDTH_PCT
+            progress = prefs.cinemaWidthPct
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar, p: Int, fromUser: Boolean) = updateCinemaSize()
+                override fun onStartTrackingTouch(sb: SeekBar) {}
+                override fun onStopTrackingTouch(sb: SeekBar) {}
+            })
+        }
+        c8.addSpaced(cinemaSize, this, 6)
+        cinemaStatus = Ui.status(this)
+        c8.addSpaced(cinemaStatus, this, 12)
+        c8.addSpaced(Ui.button(this, "Tester l'ouverture en fenêtre", primary = false) {
+            cinemaStatus.set("Test en cours…", Ui.ACCENT)
+            CinemaLauncher.probe(this) { r ->
+                updateCinemaStatus()
+                updateCinemaSize()
+                if (r == null) cinemaStatus.set("La fenêtre de test n'a pas répondu. Réessaie après avoir redémarré la tablette.", Ui.WARN)
+            }
+        }, this, 10)
+        c8.addSpaced(
+            Ui.text(this, "Si la tablette refuse la fenêtre : Paramètres › Options pour les développeurs › Activer les fenêtres de format libre et Forcer le redimensionnement des activités, puis redémarre la tablette.", 14f, Ui.MUTED),
+            this, 6,
+        )
+        root.addSpaced(c8, this, 12)
+        updateCinemaSize()
+        updateCinemaStatus()
+
         // Sons
         val c5 = Ui.card(this)
         voice = Switch(this).apply {
@@ -160,6 +201,21 @@ class SettingsActivity : Activity() {
             if (ok) Ui.OK else Ui.WARN,
         )
         overlayButton.visibility = if (ok) android.view.View.GONE else android.view.View.VISIBLE
+    }
+
+    private fun updateCinemaSize() {
+        val l = CinemaLauncher.layout(this, cinemaSize.progress)
+        val pct = Math.round(l.video.width * 100.0 / l.screenW)
+        cinemaSizeLabel.text = "Taille de la vidéo : ${l.video.width} × ${l.video.height} px ($pct % de la largeur de l'écran)"
+    }
+
+    private fun updateCinemaStatus() {
+        val p = prefs
+        when (p.cinemaFreeform) {
+            1 -> cinemaStatus.set(p.cinemaTestInfo ?: "Fenêtres libres disponibles.", Ui.OK)
+            0 -> cinemaStatus.set(p.cinemaTestInfo ?: "La tablette a refusé la fenêtre libre.", Ui.WARN)
+            else -> cinemaStatus.set("Pas encore testé : le test se fait tout seul à la première vidéo.", Ui.MUTED)
+        }
     }
 
     private fun field(
@@ -224,6 +280,7 @@ class SettingsActivity : Activity() {
         prefs.voiceEnabled = voice.isChecked
         prefs.beepEnabled = beep.isChecked
         prefs.barEnabled = bar.isChecked
+        prefs.cinemaWidthPct = cinemaSize.progress
         return true
     }
 }

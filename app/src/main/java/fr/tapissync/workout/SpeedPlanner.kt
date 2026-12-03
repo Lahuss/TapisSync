@@ -183,6 +183,8 @@ object Format {
 
     fun num1(v: Double): String = String.format(java.util.Locale.FRANCE, "%.1f", v)
 
+    fun num2(v: Double): String = String.format(java.util.Locale.FRANCE, "%.2f", v)
+
     fun duration(seconds: Double): String {
         val s = Math.round(seconds).coerceAtLeast(0)
         val h = s / 3600
