@@ -72,8 +72,15 @@ class RunBar(private val app: App) : RunSession.Listener {
     private var frameWm: WindowManager? = null
     /** Cadre posé par l'assistant : au-dessus de la barre d'état, et il laisse passer les appuis à la demande. */
     private var frameTrusted = false
-    /** Haut du cadre retiré un instant pour toucher la barre de titre de la fenêtre (sans assistant). */
-    private var topSuspended = false
+    /** Cadre retiré un instant, le temps que l'assistant replace les fenêtres. */
+    private var frameSuspended = false
+
+    /**
+     * Cadre rangé par le bouton « Masquer » : l'appli est en plein écran, la séance se suit avec
+     * l'affichage discret, et le bouton « Cinéma » du bandeau remet l'appli dans le cadre.
+     */
+    var cinemaParked = false
+        private set
     private var leftPillar: PillarView? = null
     private var rightPillar: PillarView? = null
 
@@ -96,8 +103,14 @@ class RunBar(private val app: App) : RunSession.Listener {
             return
         }
         attach(s)
-        if (cinemaActive) {
-            showCinema()
+        if (cinemaActive && !cinemaParked) {
+            if (frameSuspended) {
+                removeCinema()
+                removeBar()
+                removeDiscreet()
+            } else {
+                showCinema()
+            }
             return
         }
         removeCinema()
@@ -107,10 +120,11 @@ class RunBar(private val app: App) : RunSession.Listener {
 
     /** Une appli vient d'être ouverte dans la fenêtre [layout] : le cadre l'entoure. */
     fun startCinema(pkg: String, layout: CinemaLayout) {
-        val same = cinemaActive && cinemaLayout == layout
+        val same = cinemaActive && !cinemaParked && cinemaLayout == layout
         cinemaFor = app.session
         cinemaPackage = pkg
         cinemaLayout = layout
+        cinemaParked = false
         if (same && topView != null) {
             // Simple changement d'appli : le cadre reste en place, seule l'icône active change.
             topView?.setCurrent(pkg)
@@ -128,64 +142,33 @@ class RunBar(private val app: App) : RunSession.Listener {
         }
     }
 
-    /**
-     * Laisse passer les appuis à travers le haut du cadre (vrai) ou les bloque à nouveau (faux),
-     * le temps que l'assistant touche la barre de titre de la fenêtre.
-     */
-    fun setTopPassThrough(on: Boolean) {
-        val l = cinemaLayout ?: return
-        if (frameTrusted) {
-            val v = topView ?: return
-            val p = frameParams(l.top, true)
-            if (on) p.flags = p.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-            try {
-                frameWm?.updateViewLayout(v, p)
-            } catch (_: Exception) {
-            }
-        } else if (on) {
-            // Fenêtre ordinaire : Android bloquerait l'appui ; on la retire un instant.
-            topSuspended = true
-            removeFrame(topView)
-            topView = null
-        } else {
-            topSuspended = false
-            refresh()
-        }
-    }
-
-    /** Fin du mode cinéma : retour à l'affichage discret. */
-    fun stopCinema() {
-        cinemaFor = null
-        cinemaPackage = null
-        cinemaLayout = null
-        removeCinema()
+    /** Retire (vrai) ou remet (faux) le cadre, le temps que l'assistant replace les fenêtres. */
+    fun setFrameSuspended(on: Boolean) {
+        if (frameSuspended == on) return
+        frameSuspended = on
         refresh()
     }
 
-    private fun attach(s: RunSession) {
-        if (attached === s) return
-        attached?.listeners?.remove(this)
-        s.listeners.add(this)
-        attached = s
+    /** Bouton « Masquer » du cadre : affichage discret, et l'appli passe en plein écran. */
+    fun hideCinema() {
+        val pkg = cinemaPackage ?: return
+        val l = cinemaLayout ?: return
+        if (!cinemaActive) return
+        cinemaParked = true
         discreet = true
-        lastIndex = s.engine.index
-        view?.bind(s)
-        strip?.setPlan(s.engine.steps)
+        removeCinema()
+        refresh()
+        CinemaLauncher.makeFullscreen(app, pkg, l)
     }
 
-    private fun overlayParams(w: Int, h: Int, gravity: Int, touchable: Boolean = true) = WindowManager.LayoutParams(
-        w, h,
-        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-        // Ne prend ni le clavier ni les touches hors de la fenêtre : l'appli dessous reste utilisable.
-        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-            (if (touchable) 0 else WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE),
-        PixelFormat.TRANSLUCENT,
-    ).apply {
-        this.gravity = gravity
-        title = "TapisSync"
-        // Android ne laisse les appuis traverser une fenêtre d'une autre appli que si elle
-        // est assez transparente (0,8 au plus) : la ligne de progression reste donc à 0,8.
-        if (!touchable) alpha = 0.8f
+    /** Bouton « Cinéma » du bandeau : l'appli revient dans le cadre. */
+    fun showCinemaAgain() {
+        val pkg = cinemaPackage ?: return
+        if (!cinemaActive) return
+        main.removeCallbacks(autoHide)
+        removeBar()
+        removeDiscreet()
+        CinemaLauncher.switchTo(app, pkg)
     }
 
     // ---------- Cadre Cinéma ----------
@@ -259,7 +242,7 @@ class RunBar(private val app: App) : RunSession.Listener {
             val v = PillarView(themed, PillarView.Kind.REMAINING)
             if (addFrame(v, l.right)) rightPillar = v
         }
-        if (topView == null && !topSuspended) {
+        if (topView == null) {
             val v = CinemaTopView(
                 themed,
                 statusPx = if (frameTrusted) 0 else l.statusPx,
@@ -273,7 +256,7 @@ class RunBar(private val app: App) : RunSession.Listener {
             if (addFrame(v, l.top)) topView = v
         }
         if (band == null) {
-            val v = BarView(themed, onOpen = ::openRunScreen, cinema = true)
+            val v = BarView(themed, onOpen = ::openRunScreen, onHide = ::hideCinema, cinema = true)
             // Boutons gardés au-dessus de la barre de gestes, fond noir jusqu'au bord.
             v.setPadding(0, 0, 0, l.bandPadBottom)
             v.bind(s)
@@ -308,7 +291,10 @@ class RunBar(private val app: App) : RunSession.Listener {
         removeDiscreet()
         var v = view
         if (v == null) {
-            v = BarView(themed, onOpen = ::openRunScreen, onHide = ::toDiscreet, onInteract = ::scheduleAutoHide)
+            v = BarView(
+                themed, onOpen = ::openRunScreen, onHide = ::toDiscreet, onInteract = ::scheduleAutoHide,
+                onCinema = ::showCinemaAgain,
+            )
             try {
                 wm.addView(v, overlayParams(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
             } catch (e: Exception) {
@@ -327,6 +313,7 @@ class RunBar(private val app: App) : RunSession.Listener {
                 }
             }
         }
+        v.setCinemaAvailable(cinemaActive && cinemaParked)
         v.update()
         scheduleAutoHide()
     }
@@ -452,7 +439,7 @@ class RunBar(private val app: App) : RunSession.Listener {
         }
         val e = s.engine
         val stepChanged = e.index != lastIndex
-        if (band != null || leftPillar != null || topSuspended) {
+        if (cinemaActive && !cinemaParked) {
             // Cadre Cinéma : il reste en place jusqu'au bout, bilan compris.
             if (stepChanged) {
                 lastIndex = e.index
@@ -683,6 +670,7 @@ class BarView(
     private val onHide: () -> Unit = {},
     private val onInteract: () -> Unit = {},
     private val cinema: Boolean = false,
+    private val onCinema: () -> Unit = {},
 ) : LinearLayout(ctx) {
 
     private var session: RunSession? = null
@@ -701,6 +689,7 @@ class BarView(
     private val next: Button
     private val expand: Button
     private val hide: Button
+    private val cinemaButton: Button
     private val stepBox: LinearLayout
     private val content: LinearLayout
 
@@ -795,10 +784,15 @@ class BarView(
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
         }
         hide = small(Ui.button(ctx, "Masquer", primary = false) { onHide() }).apply {
-            contentDescription = "Ranger le bandeau"
+            contentDescription = if (cinema) "Masquer le cadre : appli en plein écran, affichage discret" else "Ranger le bandeau"
         }
-        val buttons = if (cinema) listOf(minus to 1f, plus to 1f, main to 1.4f, next to 1.2f, expand to 0.9f)
-        else listOf(minus to 1f, plus to 1f, main to 1.4f, next to 1.2f, hide to 1.3f, expand to 0.9f)
+        // Cadre rangé : retour de l'appli dans le cadre Cinéma.
+        cinemaButton = small(Ui.button(ctx, "Cinéma", primary = false) { onCinema() }).apply {
+            contentDescription = "Remettre l'appli dans le cadre de séance"
+            visibility = View.GONE
+        }
+        val buttons = if (cinema) listOf(minus to 1f, plus to 1f, main to 1.4f, next to 1.2f, hide to 1.3f, expand to 0.9f)
+        else listOf(minus to 1f, plus to 1f, main to 1.4f, next to 1.2f, cinemaButton to 1.3f, hide to 1.3f, expand to 0.9f)
         if (wide) {
             for ((b, _) in buttons) {
                 content.addView(b, Ui.lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
@@ -870,6 +864,11 @@ class BarView(
         minimumWidth = Ui.dp(context, minDp)
         val h = Ui.dp(context, 14)
         setPadding(h, Ui.dp(context, 6), h, Ui.dp(context, 6))
+    }
+
+    /** Affiche le bouton « Cinéma » quand le cadre a été rangé par « Masquer ». */
+    fun setCinemaAvailable(on: Boolean) {
+        cinemaButton.visibility = if (on) View.VISIBLE else View.GONE
     }
 
     fun bind(s: RunSession) {

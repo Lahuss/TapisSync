@@ -135,6 +135,8 @@ class ScreensTest {
         val bar = BarView(ContextThemeWrapper(app, R.style.AppTheme), onOpen = {})
         bar.bind(s)
         val dm = app.resources.displayMetrics
+        // Tablette : bandeau tel qu'il apparaît quand le cadre Cinéma a été masqué.
+        if (dm.widthPixels > dm.heightPixels) bar.setCinemaAvailable(true)
         bar.measure(
             MeasureSpec.makeMeasureSpec(dm.widthPixels, MeasureSpec.EXACTLY),
             MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED),

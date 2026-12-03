@@ -3,6 +3,8 @@ package fr.tapissync.ui
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Path
 import android.graphics.Rect
 import android.os.Handler
@@ -14,15 +16,18 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import fr.tapissync.App
 import fr.tapissync.AppLog
+import kotlin.math.abs
 
 /**
  * Assistant du mode vidéo (service d'accessibilité, activé par l'utilisateur).
  *
- * Android place une nouvelle fenêtre « en cascade » quand une autre fenêtre est déjà ouverte
- * sur le bureau. Pour qu'une nouvelle appli s'ouvre pile dans le cadre, l'assistant réduit
- * d'abord l'appli précédente, en touchant le bouton « Réduire » de sa barre de titre.
- * Il permet aussi d'afficher le cadre par-dessus la barre d'état.
- * Il ne lit pas le contenu des applis : seulement la liste des fenêtres et leurs boutons de titre.
+ * Android ne respecte la position demandée pour une nouvelle fenêtre que si aucune autre fenêtre
+ * n'est active sur le bureau ; sinon il la place « en cascade » (au centre ou dans un coin).
+ * L'assistant réduit donc les autres fenêtres avant chaque ouverture, vérifie ensuite que
+ * l'appli est bien dans le cadre et, sinon, la ferme et la rouvre. Il permet aussi d'afficher
+ * le cadre par-dessus la barre d'état.
+ * Il ne lit pas le contenu des applis : seulement la liste des fenêtres et les boutons de leur
+ * barre de titre (réduire, agrandir, fermer).
  */
 class CinemaAssistService : AccessibilityService() {
 
@@ -42,7 +47,7 @@ class CinemaAssistService : AccessibilityService() {
 
     override fun onInterrupt() {}
 
-    override fun onUnbind(intent: android.content.Intent?): Boolean {
+    override fun onUnbind(intent: Intent?): Boolean {
         disconnect()
         return super.onUnbind(intent)
     }
@@ -62,79 +67,117 @@ class CinemaAssistService : AccessibilityService() {
 
     // ---------- Fenêtres ----------
 
-    /** Zone visible de la fenêtre de l'appli [pkg], ou null si elle n'est pas à l'écran. */
-    fun appBounds(pkg: String): Box? {
+    private fun appWindows(): List<Pair<String, Box>> {
         val list = try {
             windows
         } catch (_: Exception) {
-            return null
+            return emptyList()
         }
+        val out = mutableListOf<Pair<String, Box>>()
         for (w in list) {
             if (w.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
-            val root = w.root ?: continue
-            if (root.packageName?.toString() != pkg) continue
+            val pkg = w.root?.packageName?.toString() ?: continue
             val r = Rect()
             w.getBoundsInScreen(r)
-            return Box(r.left, r.top, r.right, r.bottom)
+            out += pkg to Box(r.left, r.top, r.right, r.bottom)
         }
-        return null
+        return out
     }
+
+    /** Zone visible de la fenêtre de l'appli [pkg], ou null si elle n'est pas à l'écran. */
+    fun appBounds(pkg: String): Box? = appWindows().firstOrNull { it.first == pkg }?.second
 
     /** Liste des fenêtres pour le journal de diagnostic. */
-    fun describeWindows(): String = try {
-        windows.joinToString("; ") { w ->
-            val r = Rect()
-            w.getBoundsInScreen(r)
-            "${w.root?.packageName ?: "?"} type ${w.type} ${r.toShortString()}"
+    fun describeWindows(): String = appWindows().joinToString("; ") { "${it.first} ${it.second}" }
+        .ifEmpty { "aucune fenêtre d'appli" }
+
+    /** Applis à ne jamais réduire : TapisSync, l'interface système, l'écran d'accueil. */
+    private fun ignored(): Set<String> {
+        val home = try {
+            packageManager.resolveActivity(
+                Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),
+                PackageManager.MATCH_DEFAULT_ONLY,
+            )?.activityInfo?.packageName
+        } catch (_: Exception) {
+            null
         }
-    } catch (e: Exception) {
-        "fenêtres illisibles : ${e.message}"
+        return setOfNotNull(packageName, "com.android.systemui", "android", home)
     }
 
-    // ---------- Bouton « Réduire » ----------
+    fun isFullscreen(b: Box): Boolean {
+        val s = CinemaLauncher.screen(this)
+        return b.width >= s.w - dp(4) && b.height >= s.h - s.top - s.bottom - dp(8)
+    }
+
+    // ---------- Boutons de la barre de titre ----------
 
     /**
-     * Réduit la fenêtre de [pkg], placée dans [l]. Cherche d'abord le bouton « Réduire » de sa
-     * barre de titre ; à défaut, le touche à l'endroit où il se trouve sur la tablette.
-     * [done] est appelé dans tous les cas, avec vrai si la fenêtre a été réduite.
+     * Réduit toutes les fenêtres d'applis visibles sauf celle de [exceptPkg], une par une.
+     * Android place alors la prochaine fenêtre exactement où TapisSync le demande.
      */
-    fun minimize(pkg: String, l: CinemaLayout, done: (Boolean) -> Unit) {
-        val bar = App.instance.bar
-        // Le haut du cadre laisse passer les appuis le temps de toucher la barre de titre.
-        bar.setTopPassThrough(true)
-        main.postDelayed({
-            val caption = Box(l.window.left, l.window.top, l.window.right, l.window.top + l.captionPx)
-            val visible = appBounds(pkg)
-            val aligned = visible != null && isAligned(visible, l, dp(12))
-            AppLog.add("Assistant", "Réduction de $pkg (fenêtre ${visible ?: "invisible"}) ; ${describeWindows()}")
-            val finish = {
-                main.postDelayed({
-                    bar.setTopPassThrough(false)
-                    val stillThere = appBounds(pkg) != null
-                    AppLog.add("Assistant", if (stillThere) "$pkg toujours visible après réduction" else "$pkg réduite")
-                    done(!stillThere)
-                }, 500L)
+    fun minimizeAll(exceptPkg: String?, l: CinemaLayout, done: () -> Unit) {
+        val skip = ignored()
+        val targets = appWindows().filter { it.first != exceptPkg && it.first !in skip && !isFullscreen(it.second) }
+        if (targets.isNotEmpty()) AppLog.add("Assistant", "À réduire : ${targets.joinToString { "${it.first} ${it.second}" }}")
+        fun next(i: Int) {
+            if (i >= targets.size) {
+                done()
+                return
             }
-            when {
-                visible == null -> {
-                    // Déjà réduite ou cachée : rien à toucher.
-                    bar.setTopPassThrough(false)
-                    done(true)
-                }
-                clickHeaderButton(caption, MINIMIZE_WORDS) -> finish()
-                aligned && l.captionPx > 0 -> {
-                    // Bouton introuvable dans l'arbre d'accessibilité : appui à sa position.
-                    val x = l.window.right - dp(MINIMIZE_FROM_RIGHT_DP).toFloat()
-                    val y = l.window.top + l.captionPx / 2f
-                    tap(x, y) { finish() }
-                }
-                else -> {
-                    AppLog.add("Assistant", "Fenêtre de $pkg pas à sa place : pas d'appui à l'aveugle")
-                    bar.setTopPassThrough(false)
-                    done(false)
-                }
+            val (pkg, b) = targets[i]
+            pressHeader(b, l, MINIMIZE_WORDS, MINIMIZE_FROM_RIGHT_DP) { ok ->
+                AppLog.add("Assistant", if (ok) "$pkg réduite" else "$pkg : bouton « Réduire » introuvable")
+                main.postDelayed({ next(i + 1) }, if (ok) 550L else 50L)
             }
-        }, 200L)
+        }
+        next(0)
+    }
+
+    /** Ferme la fenêtre [b] de [pkg] (bouton « Fermer » de sa barre de titre). */
+    fun close(pkg: String, b: Box, l: CinemaLayout, done: (Boolean) -> Unit) {
+        pressHeader(b, l, CLOSE_WORDS, CLOSE_FROM_RIGHT_DP) { ok ->
+            AppLog.add("Assistant", if (ok) "$pkg fermée pour être rouverte" else "$pkg : bouton « Fermer » introuvable")
+            main.postDelayed({ done(ok) }, if (ok) 700L else 0L)
+        }
+    }
+
+    /** Agrandit la fenêtre [b] de [pkg] (bouton « Agrandir »). */
+    fun maximize(pkg: String, b: Box, l: CinemaLayout, done: (Boolean) -> Unit) {
+        pressHeader(b, l, MAXIMIZE_WORDS, MAXIMIZE_FROM_RIGHT_DP) { ok ->
+            AppLog.add("Assistant", if (ok) "$pkg agrandie" else "$pkg : bouton « Agrandir » introuvable")
+            done(ok)
+        }
+    }
+
+    /**
+     * Touche un bouton de la barre de titre de la fenêtre [b]. Cherche d'abord le bouton par son nom ;
+     * à défaut, l'appuie à sa position, mais seulement si la fenêtre a exactement la taille de celles
+     * ouvertes par TapisSync (on sait alors où est sa barre de titre). Jamais d'appui à l'aveugle.
+     */
+    private fun pressHeader(b: Box, l: CinemaLayout, words: List<String>, fromRightDp: Float, after: (Boolean) -> Unit) {
+        val cap = l.captionPx
+        // La barre de titre est en haut de la fenêtre, ou juste au-dessus si la zone annoncée l'exclut.
+        val zone = Box(b.left, b.top - cap, b.right, b.top + cap)
+        if (clickHeaderButton(zone, words)) {
+            after(true)
+            return
+        }
+        if (cap <= 0) {
+            after(false)
+            return
+        }
+        val tol = dp(10)
+        val sameWidth = abs(b.width - l.window.width) <= tol
+        val headerY = when {
+            sameWidth && abs(b.height - l.window.height) <= tol -> b.top + cap / 2f
+            sameWidth && abs(b.height - l.video.height) <= tol -> b.top - cap / 2f
+            else -> null
+        }
+        if (headerY == null) {
+            after(false)
+            return
+        }
+        tap(b.right - dp(fromRightDp).toFloat(), headerY) { after(true) }
     }
 
     /** Clique un bouton dont la description contient un des [words], dans la zone [zone]. */
@@ -194,18 +237,22 @@ class CinemaAssistService : AccessibilityService() {
         var instance: CinemaAssistService? = null
             private set
 
-        /** Mots du bouton « Réduire » de la barre de titre, en français et en anglais. */
-        private val MINIMIZE_WORDS = listOf("réduire", "minimi", "reduce")
+        /** Noms des boutons de la barre de titre, en français et en anglais. */
+        private val MINIMIZE_WORDS = listOf("réduire", "minimi")
+        private val MAXIMIZE_WORDS = listOf("agrandir", "maximi")
+        private val CLOSE_WORDS = listOf("fermer", "close")
 
         /**
-         * Position du bouton « Réduire » depuis le bord droit de la fenêtre, mesurée sur la
-         * tablette Meswao (166 px à 1,5 : réduire, agrandir, fermer).
+         * Position des boutons depuis le bord droit de la fenêtre, mesurée sur la tablette Meswao
+         * (à 1,5 : réduire 166 px, agrandir 96 px, fermer 32 px).
          */
         private const val MINIMIZE_FROM_RIGHT_DP = 110.7f
+        private const val MAXIMIZE_FROM_RIGHT_DP = 64f
+        private const val CLOSE_FROM_RIGHT_DP = 21.3f
 
         /** La fenêtre visible [b] occupe-t-elle l'emplacement de la vidéo (barre de titre comprise ou non) ? */
         fun isAligned(b: Box, l: CinemaLayout, tol: Int): Boolean {
-            fun near(a: Int, c: Int) = kotlin.math.abs(a - c) <= tol
+            fun near(a: Int, c: Int) = abs(a - c) <= tol
             return near(b.left, l.video.left) && near(b.right, l.video.right) && near(b.bottom, l.video.bottom) &&
                 (near(b.top, l.video.top) || near(b.top, l.window.top))
         }

@@ -171,7 +171,7 @@ class SettingsActivity : Activity() {
         }, this, 14)
         c8.addSpaced(Ui.label(this, "Assistant du mode vidéo", 19f), this, 18)
         c8.addSpaced(
-            Ui.text(this, "Pour passer d'une appli à l'autre d'un appui sur son icône en haut du cadre : l'assistant réduit l'appli précédente avant d'ouvrir la suivante, sinon Android ouvre la nouvelle fenêtre décalée. Il pose aussi le cadre par-dessus la barre d'état. Il s'active dans les réglages d'accessibilité et ne lit pas le contenu des applis.", 14f, Ui.MUTED),
+            Ui.text(this, "Pour que les applis s'ouvrent toujours pile dans le cadre : l'assistant réduit les autres fenêtres avant chaque ouverture (sinon Android place la nouvelle fenêtre en cascade), vérifie la position et, si besoin, ferme et rouvre l'appli. Il pose aussi le cadre par-dessus la barre d'état. Il s'active dans les réglages d'accessibilité et ne lit pas le contenu des applis.", 14f, Ui.MUTED),
             this, 4,
         )
         assistStatus = Ui.status(this)

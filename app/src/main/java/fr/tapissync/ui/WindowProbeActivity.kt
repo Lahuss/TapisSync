@@ -72,10 +72,15 @@ class WindowProbeActivity : Activity() {
             abs(bounds.width - requested.width) <= requested.width * 0.1 &&
             abs(bounds.height - requested.height) <= requested.height * 0.15
 
-        App.instance.probeListener?.invoke(ProbeResult(freeform, caption, requested, bounds))
+        val result = ProbeResult(freeform, caption, requested, bounds)
         finishAndRemoveTask()
         @Suppress("DEPRECATION")
         overridePendingTransition(0, 0)
+        // Résultat transmis une fois la fenêtre de test fermée : tant qu'elle est ouverte, Android
+        // placerait la vraie appli en cascade à côté d'elle au lieu de la mettre dans le cadre.
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+            App.instance.probeListener?.invoke(result)
+        }, 700L)
     }
 
     companion object {

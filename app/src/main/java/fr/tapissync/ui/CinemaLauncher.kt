@@ -48,7 +48,8 @@ object CinemaLauncher {
         "peloton", "salto", "crunchyroll", "paramount", "hbo", "max", "apple.atve", "soundcloud",
     )
 
-    /** Mode de fenêtre « libre » d'Android (WindowConfiguration.WINDOWING_MODE_FREEFORM). */
+    /** Modes de fenêtre d'Android (WindowConfiguration.WINDOWING_MODE_…). */
+    private const val WINDOWING_MODE_FULLSCREEN = 1
     private const val WINDOWING_MODE_FREEFORM = 5
 
     enum class Outcome { FRAME, PLAIN, FAILED }
@@ -144,16 +145,18 @@ object CinemaLauncher {
      * Demande explicitement une fenêtre libre. Sans cette demande, une tablette en mode plein écran
      * ignore souvent les dimensions. La méthode est cachée dans Android : on passe par la réflexion.
      */
-    private fun setFreeformMode(o: ActivityOptions): Boolean {
+    private fun setFreeformMode(o: ActivityOptions): Boolean = setWindowingMode(o, WINDOWING_MODE_FREEFORM)
+
+    private fun setWindowingMode(o: ActivityOptions, mode: Int): Boolean {
         try {
             ActivityOptions::class.java.getMethod("setLaunchWindowingMode", Int::class.javaPrimitiveType)
-                .invoke(o, WINDOWING_MODE_FREEFORM)
+                .invoke(o, mode)
             return true
         } catch (_: Throwable) {
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             try {
-                HiddenApiBypass.invoke(ActivityOptions::class.java, o, "setLaunchWindowingMode", WINDOWING_MODE_FREEFORM)
+                HiddenApiBypass.invoke(ActivityOptions::class.java, o, "setLaunchWindowingMode", mode)
                 return true
             } catch (t: Throwable) {
                 AppLog.add("Cinéma", "Mode fenêtre libre non accessible : ${t.javaClass.simpleName} ${t.message}")
@@ -253,102 +256,179 @@ object CinemaLauncher {
     }
 
     private val main = Handler(Looper.getMainLooper())
-    private var switching = false
+    private var busy = false
     private var hintShown = false
 
+    private fun launchIntent(ctx: Context, pkg: String): Intent? =
+        ctx.packageManager.getLaunchIntentForPackage(pkg)?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
     /**
-     * Met [pkg] dans le cadre à la place de l'appli actuelle.
-     * Android ouvre une nouvelle fenêtre « en cascade » si une autre est encore ouverte sur le
-     * bureau : l'assistant réduit donc d'abord l'appli actuelle (elle reste prête, en musique
-     * comme en vidéo), puis [pkg] s'ouvre ou revient pile dans le cadre.
+     * Met [pkg] dans le cadre (nouvelle appli, ou retour de l'appli actuelle à sa place).
+     * Sans l'assistant : simple ouverture, la fenêtre peut être décalée si une autre est ouverte.
      */
     fun switchTo(ctx: Context, pkg: String, done: (Outcome) -> Unit = {}) {
-        if (switching) return
         val app = App.instance
         if (app.prefs.cinemaFreeform == 0) {
             done(launchPlain(ctx, pkg))
             return
         }
+        if (busy) {
+            AppLog.add("Cinéma", "Changement d'appli déjà en cours : $pkg ignorée")
+            return
+        }
         val bar = app.bar
-        val current = bar.cinemaPackage.takeIf { bar.cinemaActive }
         val l = bar.cinemaLayout.takeIf { bar.cinemaActive } ?: layout(ctx)
-        val assist = CinemaAssistService.instance
-        val open = {
-            switching = false
-            val r = launchInFrame(ctx, pkg, l)
-            done(r)
-            if (r == Outcome.FRAME && assist != null) checkPlacement(pkg, l)
+        val intent = launchIntent(ctx, pkg)
+        if (intent == null) {
+            done(Outcome.FAILED)
+            return
         }
-        when {
-            current == null || current == pkg -> open()
-            assist != null -> {
-                switching = true
-                main.postDelayed({ switching = false }, 5000L)
-                val minimizeThenOpen = { assist.minimize(current, l) { main.postDelayed({ open() }, 250L) } }
-                if (assist.appBounds(current) == null) {
-                    // L'appli actuelle est cachée (écran de séance ou choix des applis par-dessus) :
-                    // on la ramène d'abord dans le cadre pour pouvoir la réduire.
-                    RunActivity.sendToBack()
-                    ctx.packageManager.getLaunchIntentForPackage(current)?.let {
-                        start(ctx, it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), l.window)
-                    }
-                    main.postDelayed({ minimizeThenOpen() }, 900L)
-                } else {
-                    minimizeThenOpen()
-                }
-            }
-            else -> {
-                if (!hintShown) {
-                    hintShown = true
-                    Toast.makeText(
-                        app,
-                        "Pour que chaque appli s'ouvre pile dans le cadre, active l'assistant du mode vidéo (Réglages de TapisSync).",
-                        Toast.LENGTH_LONG,
-                    ).show()
-                }
-                open()
-            }
-        }
-    }
-
-    /** Vérifie, avec l'assistant, que l'appli s'est bien ouverte à sa place dans le cadre. */
-    private fun checkPlacement(pkg: String, l: CinemaLayout) {
-        main.postDelayed({
-            val assist = CinemaAssistService.instance ?: return@postDelayed
-            val b = assist.appBounds(pkg)
-            when {
-                b == null -> AppLog.add("Cinéma", "$pkg : fenêtre non visible après ouverture ; ${assist.describeWindows()}")
-                CinemaAssistService.isAligned(b, l, Ui.dp(assist, 12)) -> AppLog.add("Cinéma", "$pkg bien placée : $b")
-                else -> {
-                    AppLog.add("Cinéma", "$pkg décalée : $b au lieu de ${l.video} ; ${assist.describeWindows()}")
-                    Toast.makeText(
-                        App.instance,
-                        "La fenêtre s'est ouverte décalée : ferme-la depuis les applis récentes, puis rouvre-la depuis TapisSync.",
-                        Toast.LENGTH_LONG,
-                    ).show()
-                }
-            }
-        }, 1500L)
-    }
-
-    private fun launchInFrame(ctx: Context, pkg: String, l: CinemaLayout): Outcome {
-        val intent = ctx.packageManager.getLaunchIntentForPackage(pkg) ?: return Outcome.FAILED
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        val bar = App.instance.bar
+        val previous = bar.cinemaPackage.takeIf { bar.cinemaActive }
         bar.startCinema(pkg, l)
         RunActivity.sendToBack()
-        if (!start(ctx, intent, l.window)) {
-            bar.stopCinema()
-            return Outcome.FAILED
+        app.prefs.addRecentMediaApp(pkg)
+        if (CinemaAssistService.instance == null) {
+            if (previous != null && previous != pkg && !hintShown) {
+                hintShown = true
+                Toast.makeText(
+                    app,
+                    "Pour que chaque appli s'ouvre pile dans le cadre, active l'assistant du mode vidéo (Réglages de TapisSync).",
+                    Toast.LENGTH_LONG,
+                ).show()
+            }
+            if (!start(ctx, intent, l.window)) {
+                bar.stopCinema()
+                done(Outcome.FAILED)
+                return
+            }
+            AppLog.add("Cinéma", "$pkg ouvert dans ${l.window} (sans assistant)")
+            done(Outcome.FRAME)
+            return
         }
-        App.instance.prefs.addRecentMediaApp(pkg)
-        AppLog.add("Cinéma", "$pkg ouvert dans ${l.window} (vidéo ${l.video})")
-        return Outcome.FRAME
+        done(Outcome.FRAME)
+        place(ctx, pkg, intent, l, 0)
+    }
+
+    /**
+     * Placement avec l'assistant. Le cadre s'efface un instant pour que l'assistant voie les fenêtres :
+     * 1. il réduit toutes les autres fenêtres (sinon Android place la nouvelle en cascade) ;
+     * 2. aux essais suivants, il ferme l'appli si elle est mal placée (ou revient à l'accueil si
+     *    elle est en plein écran) ;
+     * 3. TapisSync l'ouvre (ou la rouvre) à l'emplacement exact, puis vérifie. Trois essais au plus.
+     */
+    private fun place(ctx: Context, pkg: String, intent: Intent, l: CinemaLayout, attempt: Int) {
+        val assist = CinemaAssistService.instance
+        val bar = App.instance.bar
+        if (assist == null) {
+            busy = false
+            start(ctx, intent, l.window)
+            return
+        }
+        busy = true
+        val token = Any()
+        busyToken = token
+        // Sécurité : jamais bloqué plus de 15 s.
+        main.postDelayed({ if (busyToken === token) busy = false }, 15_000L)
+        bar.setFrameSuspended(true)
+        main.postDelayed({
+            assist.minimizeAll(pkg, l) {
+                val t = assist.appBounds(pkg)
+                AppLog.add("Cinéma", "Placement de $pkg, essai ${attempt + 1} : fenêtre ${t ?: "invisible"}")
+                fun open() {
+                    if (!start(ctx, intent, l.window)) {
+                        busy = false
+                        bar.setFrameSuspended(false)
+                        return
+                    }
+                    main.postDelayed({
+                        bar.setFrameSuspended(false)
+                        main.postDelayed({ verify(ctx, pkg, intent, l, attempt) }, 600L)
+                    }, 900L)
+                }
+                when {
+                    attempt == 0 || t == null -> open()
+                    assist.isFullscreen(t) -> {
+                        // En plein écran : retour à l'accueil, puis réouverture en fenêtre.
+                        goHome(ctx)
+                        main.postDelayed({ open() }, 700L)
+                    }
+                    else -> assist.close(pkg, t, l) { open() }
+                }
+            }
+        }, 350L)
+    }
+
+    private var busyToken: Any? = null
+
+    private fun verify(ctx: Context, pkg: String, intent: Intent, l: CinemaLayout, attempt: Int) {
+        val assist = CinemaAssistService.instance
+        val bar = App.instance.bar
+        if (assist == null || !bar.cinemaActive || bar.cinemaPackage != pkg) {
+            busy = false
+            return
+        }
+        val b = assist.appBounds(pkg)
+        when {
+            b != null && CinemaAssistService.isAligned(b, l, Ui.dp(assist, 12)) -> {
+                busy = false
+                AppLog.add("Cinéma", "$pkg bien placée : $b")
+            }
+            attempt < 2 -> {
+                AppLog.add("Cinéma", "$pkg mal placée (${b ?: "invisible"}) ; ${assist.describeWindows()}")
+                place(ctx, pkg, intent, l, attempt + 1)
+            }
+            else -> {
+                busy = false
+                AppLog.add("Cinéma", "$pkg toujours mal placée après 3 essais : ${b ?: "invisible"} ; ${assist.describeWindows()}")
+                Toast.makeText(
+                    App.instance,
+                    "La fenêtre n'a pas pu être recalée : ferme-la depuis les applis récentes, puis rouvre-la depuis TapisSync.",
+                    Toast.LENGTH_LONG,
+                ).show()
+            }
+        }
+    }
+
+    private fun goHome(ctx: Context) {
+        try {
+            ctx.startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (_: Exception) {
+        }
+    }
+
+    /**
+     * Bouton « Masquer » : l'appli du cadre passe en plein écran. Android ne laisse une appli du bureau
+     * passer en plein écran que si le bureau n'est pas affiché : retour à l'accueil, puis réouverture
+     * de l'appli en plein écran. Avec l'assistant, si elle reste en fenêtre, elle est agrandie.
+     */
+    fun makeFullscreen(ctx: Context, pkg: String, l: CinemaLayout) {
+        val intent = launchIntent(ctx, pkg) ?: return
+        busy = true
+        goHome(ctx)
+        main.postDelayed({
+            try {
+                ctx.startActivity(intent, ActivityOptions.makeBasic().also { setWindowingMode(it, WINDOWING_MODE_FULLSCREEN) }.toBundle())
+            } catch (e: Exception) {
+                AppLog.add("Cinéma", "Plein écran impossible : ${e.message}")
+            }
+            main.postDelayed({
+                busy = false
+                val assist = CinemaAssistService.instance ?: return@postDelayed
+                val b = assist.appBounds(pkg)
+                when {
+                    b == null -> AppLog.add("Cinéma", "$pkg invisible après passage en plein écran ; ${assist.describeWindows()}")
+                    assist.isFullscreen(b) -> AppLog.add("Cinéma", "$pkg en plein écran")
+                    else -> {
+                        AppLog.add("Cinéma", "$pkg restée en fenêtre ($b) : agrandissement")
+                        assist.maximize(pkg, b, l) {}
+                    }
+                }
+            }, 1200L)
+        }, 600L)
     }
 
     private fun launchPlain(ctx: Context, pkg: String): Outcome {
-        val intent = ctx.packageManager.getLaunchIntentForPackage(pkg) ?: return Outcome.FAILED
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val intent = launchIntent(ctx, pkg) ?: return Outcome.FAILED
         App.instance.bar.stopCinema()
         RunActivity.sendToBack()
         if (!start(ctx, intent, null)) return Outcome.FAILED
@@ -357,16 +437,13 @@ object CinemaLauncher {
         return Outcome.PLAIN
     }
 
-    /** Ramène l'appli du mode cinéma au premier plan, à sa place dans le cadre. */
+    /** Flèche ▼ de l'écran de séance : l'appli du cadre revient à sa place. */
     fun bringBack(act: Activity): Boolean {
         val bar = App.instance.bar
+        if (!bar.cinemaActive || bar.cinemaParked) return false
         val pkg = bar.cinemaPackage ?: return false
-        val l = bar.cinemaLayout ?: return false
-        val intent = act.packageManager.getLaunchIntentForPackage(pkg) ?: return false
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        // L'appli d'abord (l'écran de séance est encore au premier plan), puis l'écran passe derrière.
-        val ok = start(act, intent, l.window)
         act.moveTaskToBack(true)
-        return ok
+        main.postDelayed({ switchTo(App.instance, pkg) }, 300L)
+        return true
     }
 }
