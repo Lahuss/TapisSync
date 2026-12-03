@@ -212,9 +212,10 @@ class ScreensTest {
         }
         val dm = app.resources.displayMetrics
         val d = dm.density
+        // Comme sur la tablette : barre d'état 24 dp, barre de titre 42 dp, barre de gestes 32 dp.
         val l = CinemaGeometry.compute(
-            dm.widthPixels, dm.heightPixels, 0, (24 * d).toInt(), 0, 0,
-            captionPx = (32 * d).toInt(), widthPct = CinemaGeometry.DEFAULT_WIDTH_PCT,
+            dm.widthPixels, dm.heightPixels, 0, (24 * d).toInt(), 0, (32 * d).toInt(),
+            captionPx = (42 * d).toInt(), widthPct = CinemaGeometry.DEFAULT_WIDTH_PCT,
             minBandPx = (68 * d).toInt(), minPillarPx = (56 * d).toInt(),
         )
         val themed = ContextThemeWrapper(app, R.style.AppTheme)
@@ -223,14 +224,11 @@ class ScreensTest {
         for (announce in listOf(false, true)) {
             val bmp = Bitmap.createBitmap(dm.widthPixels, dm.heightPixels, Bitmap.Config.ARGB_8888)
             val c = Canvas(bmp)
-            c.drawColor(0xFF000000.toInt())
-            val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF9AA0A6.toInt(); textSize = 14 * d }
-            c.drawText("12:34", 16 * d, 17 * d, text)
-            // Barre de titre de la fenêtre (dessinée par Android)
-            val caption = Paint().apply { color = 0xFF26292E.toInt() }
+            // Fond d'écran du bureau, qui ne doit plus se voir nulle part.
+            c.drawColor(0xFFE0904A.toInt())
+            // Barre de titre de la fenêtre (dessinée par Android, cachée par le cadre)
+            val caption = Paint().apply { color = 0xFFF2BF43.toInt() }
             c.drawRect(l.window.left.toFloat(), l.window.top.toFloat(), l.window.right.toFloat(), l.video.top.toFloat(), caption)
-            text.color = 0xFFC9CDD2.toInt()
-            c.drawText("Kinomap", l.window.left + 12 * d, l.window.top + 21 * d, text)
             // Vidéo factice
             val video = Paint().apply {
                 shader = LinearGradient(
@@ -257,12 +255,20 @@ class ScreensTest {
                 v.draw(c)
                 c.restore()
             }
+            place(fr.tapissync.ui.CinemaTopView(themed, l.statusPx, l.top.height).apply { bind(s) }, l.top)
             place(PillarView(themed, PillarView.Kind.SPEED).apply { update(s) }, l.left)
             place(PillarView(themed, PillarView.Kind.REMAINING).apply { update(s) }, l.right)
             val band = BarView(themed, onOpen = {}, cinema = true)
+            band.setPadding(0, 0, 0, l.bandPadBottom)
             band.bind(s)
             if (announce) band.announceStep()
             place(band, l.band)
+
+            // Ce qu'Android dessine par-dessus : icônes de la barre d'état, barre de gestes.
+            val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFFFFF.toInt(); textSize = 14 * d }
+            c.drawText("13:51", 12 * d, 17 * d, text)
+            val handle = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xCCFFFFFF.toInt() }
+            c.drawRoundRect(cx - 54 * d, dm.heightPixels - 10 * d, cx + 54 * d, dm.heightPixels - 6 * d, 2 * d, 2 * d, handle)
             FileOutputStream(File(dir, if (announce) "$name-etape.png" else "$name.png")).use {
                 bmp.compress(Bitmap.CompressFormat.PNG, 100, it)
             }

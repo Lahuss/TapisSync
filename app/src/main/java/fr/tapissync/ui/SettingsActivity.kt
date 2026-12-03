@@ -134,7 +134,7 @@ class SettingsActivity : Activity() {
         val c8 = Ui.card(this)
         c8.addView(Ui.label(this, "Vidéo en mode cinéma", 21f))
         c8.addSpaced(
-            Ui.text(this, "Le bouton Vidéo de l'écran de séance ouvre Kinomap, Netflix… dans une fenêtre 16:9 entourée de la vitesse, du reste de l'étape et des boutons. La fenêtre est calée sur le format de l'image : elle n'est jamais déformée.", 14f, Ui.MUTED),
+            Ui.text(this, "Le bouton Vidéo de l'écran de séance ouvre Kinomap, Netflix… dans une fenêtre 16:9 entourée de la vitesse, du reste de l'étape et des boutons. La fenêtre est calée sur le format de l'image : elle n'est jamais déformée. Le cadre couvre tout le reste de l'écran, barre de titre de la fenêtre comprise.", 14f, Ui.MUTED),
             this, 4,
         )
         cinemaSizeLabel = Ui.text(this, "", 15f, Ui.ACCENT, bold = true)

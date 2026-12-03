@@ -32,8 +32,9 @@ import fr.tapissync.workout.Format
  *   s'agrandit quelques secondes à chaque changement d'étape ;
  * - complète : le bandeau avec ses boutons, ouvert d'un appui sur la pastille et rangé
  *   tout seul après 15 s sans y toucher ;
- * - cinéma : quand TapisSync a ouvert une appli dans une fenêtre 16:9, un cadre l'entoure
- *   (pilier vitesse à gauche, pilier reste de l'étape à droite, bandeau en bas).
+ * - cinéma : quand TapisSync a ouvert une appli dans une fenêtre 16:9, un cadre couvre tout
+ *   le reste de l'écran (haut avec totaux, pilier vitesse à gauche, pilier reste de l'étape
+ *   à droite, bandeau en bas). Le haut cache la barre de titre de la fenêtre de l'appli.
  */
 class RunBar(private val app: App) : RunSession.Listener {
 
@@ -59,6 +60,7 @@ class RunBar(private val app: App) : RunSession.Listener {
     var cinemaLayout: CinemaLayout? = null
         private set
     private var band: BarView? = null
+    private var topView: CinemaTopView? = null
     private var leftPillar: PillarView? = null
     private var rightPillar: PillarView? = null
 
@@ -180,8 +182,15 @@ class RunBar(private val app: App) : RunSession.Listener {
             val v = PillarView(themed, PillarView.Kind.REMAINING)
             if (addFrame(v, l.right)) rightPillar = v
         }
+        if (topView == null) {
+            val v = CinemaTopView(themed, l.statusPx, l.top.height)
+            v.bind(s)
+            if (addFrame(v, l.top)) topView = v
+        }
         if (band == null) {
             val v = BarView(themed, onOpen = ::openRunScreen, cinema = true)
+            // Boutons gardés au-dessus de la barre de gestes, fond noir jusqu'au bord.
+            v.setPadding(0, 0, 0, l.bandPadBottom)
             v.bind(s)
             if (addFrame(v, l.band)) band = v
         }
@@ -190,11 +199,14 @@ class RunBar(private val app: App) : RunSession.Listener {
 
     private fun updateCinema(s: RunSession) {
         band?.update()
+        topView?.update(s)
         leftPillar?.update(s)
         rightPillar?.update(s)
     }
 
     private fun removeCinema() {
+        remove(topView)
+        topView = null
         remove(band)
         band = null
         remove(leftPillar)

@@ -12,22 +12,25 @@ class CinemaGeometryTest {
         // Image en 16:9 exact, largeur multiple de 16.
         assertEquals(0, l.video.width % 16)
         assertEquals(l.video.width * 9, l.video.height * 16)
-        // La fenêtre = barre de titre + image.
+        // La fenêtre = barre de titre + image, dans la zone permise par Android.
         assertEquals(l.window.top + l.captionPx, l.video.top)
         assertEquals(l.window.bottom, l.video.bottom)
         assertEquals(insetTop, l.window.top)
-        // Piliers collés à la fenêtre, de même largeur à un pixel près.
-        assertEquals(l.window.left, l.left.right)
-        assertEquals(l.window.right, l.right.left)
+        assertTrue(l.window.bottom <= l.screenH - insetBottom)
+        // Le haut du cadre couvre la barre d'état et la barre de titre.
+        assertEquals(0, l.top.top)
+        assertEquals(l.video.top, l.top.bottom)
+        // Piliers collés à l'image, de même largeur à un pixel près.
+        assertEquals(l.video.left, l.left.right)
+        assertEquals(l.video.right, l.right.left)
         assertTrue(kotlin.math.abs(l.left.width - l.right.width) <= 1)
-        // Bandeau sous la fenêtre jusqu'au bas de la zone utile, assez haut pour ses boutons.
-        assertEquals(l.window.bottom, l.band.top)
-        assertEquals(l.screenH - insetBottom, l.band.bottom)
-        assertTrue(l.band.height >= minBand)
-        // Les quatre zones couvrent exactement l'écran utile.
-        val area = l.window.width * l.window.height + l.left.width * l.left.height +
-            l.right.width * l.right.height + l.band.width * l.band.height
-        assertEquals(l.screenW * (l.screenH - insetTop - insetBottom), area)
+        // Bandeau sous l'image jusqu'en bas de l'écran, assez haut pour ses boutons.
+        assertEquals(l.video.bottom, l.band.top)
+        assertEquals(l.screenH, l.band.bottom)
+        assertTrue(l.band.height - l.bandPadBottom >= minBand)
+        // Le cadre et l'image couvrent exactement tout l'écran.
+        val area = l.video.area + l.top.area + l.left.area + l.right.area + l.band.area
+        assertEquals(l.screenW * l.screenH, area)
     }
 
     @Test
@@ -38,6 +41,17 @@ class CinemaGeometryTest {
         assertEquals(891, l.video.height)
         assertEquals(168, l.left.width)
         assertEquals(105, l.band.height)
+    }
+
+    @Test
+    fun tabletteMeswao() {
+        // Mesures relevées sur la capture : barre d'état 36 px, barre de titre 63 px, gestes 48 px.
+        val l = CinemaGeometry.compute(1920, 1080, 0, 36, 0, 48, captionPx = 63, widthPct = 83, minBandPx = 102, minPillarPx = 84)
+        check(l, 36, 48, 102)
+        assertEquals(1520, l.video.width)
+        assertEquals(855, l.video.height)
+        assertEquals(99, l.top.height)
+        assertEquals(200, l.left.width)
     }
 
     @Test
