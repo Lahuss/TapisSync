@@ -189,6 +189,8 @@ class CinemaAssistService : AccessibilityService() {
         }
         val tol = dp(8)
         for (w in list) {
+            // Le cadre et le fondu au noir de TapisSync ne contiennent aucun bouton de fenêtre.
+            if (w.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) continue
             val root = w.root ?: continue
             val node = find(root, 0) { n ->
                 val label = ((n.contentDescription ?: n.text)?.toString() ?: "").lowercase()

@@ -118,7 +118,7 @@ class CinemaPickerActivity : Activity() {
         }
 
         if (app.bar.cinemaActive) {
-            root.addSpaced(Ui.button(this, "Quitter le cadre cinéma (affichage discret)", primary = false) {
+            root.addSpaced(Ui.button(this, "Quitter le mode Console (affichage discret)", primary = false) {
                 app.bar.stopCinema()
                 finish()
             }, this, 12)
@@ -159,7 +159,7 @@ class CinemaPickerActivity : Activity() {
         val l = CinemaLauncher.layout(this)
         val size = "${l.video.width} × ${l.video.height} px"
         when (p.cinemaFreeform) {
-            1 -> st.set("Mode cinéma prêt : l'appli s'ouvre en 16:9 ($size) dans le cadre de séance.", Ui.OK)
+            1 -> st.set("Mode Console prêt : l'appli s'ouvre en 16:9 ($size) au centre de la console de séance.", Ui.OK)
             0 -> st.set(
                 "La dernière fois, la tablette a refusé d'ouvrir l'appli en fenêtre : elle s'ouvrira en plein écran, " +
                     "avec l'affichage discret par-dessus. TapisSync refait le test à chaque ouverture.",
@@ -178,12 +178,14 @@ class CinemaPickerActivity : Activity() {
         busy = true
         val ctx = applicationContext
         if (app.bar.cinemaActive && app.prefs.cinemaFreeform == 1) {
-            // Changement d'appli : le panneau se ferme d'abord, pour que l'appli actuelle soit
-            // visible dans le cadre et que l'assistant puisse la réduire sans rien toucher d'autre.
-            finish()
-            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-                CinemaLauncher.launch(ctx, a.packageName) { report(ctx, a, it) }
-            }, 350L)
+            // Changement d'appli : fondu au noir, puis le panneau se ferme pour que l'assistant
+            // puisse réduire l'appli actuelle sans rien toucher d'autre.
+            app.bar.showCurtain(full = true) {
+                finish()
+                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                    CinemaLauncher.launch(ctx, a.packageName) { report(ctx, a, it) }
+                }, 300L)
+            }
             return
         }
         grid?.alpha = 0.4f

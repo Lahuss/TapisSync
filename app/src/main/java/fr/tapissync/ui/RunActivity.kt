@@ -247,6 +247,8 @@ class RunActivity : Activity(), RunSession.Listener {
         session = s
         s.listeners.add(this)
         onUpdate()
+        // Venu de la console : le fondu au noir se lève sur l'écran de séance.
+        app.bar.onRunScreenShown()
     }
 
     override fun onStart() {

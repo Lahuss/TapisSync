@@ -24,7 +24,7 @@ class WindowProbeActivity : Activity() {
         super.onCreate(savedInstanceState)
         content = FrameLayout(this).apply { setBackgroundColor(Ui.BG) }
         content.addView(
-            Ui.label(this, "TapisSync prépare le mode cinéma…", 24f, Ui.ACCENT),
+            Ui.label(this, "TapisSync prépare le mode Console…", 24f, Ui.ACCENT),
             FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER),
         )
         setContentView(content)

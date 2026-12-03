@@ -32,9 +32,11 @@ import fr.tapissync.workout.Format
  *   s'agrandit quelques secondes à chaque changement d'étape ;
  * - complète : le bandeau avec ses boutons, ouvert d'un appui sur la pastille et rangé
  *   tout seul après 15 s sans y toucher ;
- * - cinéma : quand TapisSync a ouvert une appli dans une fenêtre 16:9, un cadre couvre tout
+ * - Console : quand TapisSync a ouvert une appli dans une fenêtre 16:9, un cadre couvre tout
  *   le reste de l'écran (haut avec totaux, pilier vitesse à gauche, pilier reste de l'étape
  *   à droite, bandeau en bas). Le haut cache la barre de titre de la fenêtre de l'appli.
+ *   Le bouton « Plein écran » range la console : l'appli passe en plein écran, avec la forme
+ *   discrète ; « Console » l'y remet. Chaque changement se fait derrière un fondu au noir.
  */
 class RunBar(private val app: App) : RunSession.Listener {
 
@@ -72,12 +74,14 @@ class RunBar(private val app: App) : RunSession.Listener {
     private var frameWm: WindowManager? = null
     /** Cadre posé par l'assistant : au-dessus de la barre d'état, et il laisse passer les appuis à la demande. */
     private var frameTrusted = false
-    /** Cadre retiré un instant, le temps que l'assistant replace les fenêtres. */
-    private var frameSuspended = false
+    /** Fondu au noir pendant les changements d'appli (null quand il n'est pas affiché). */
+    private var curtain: View? = null
+    private var curtainWm: WindowManager? = null
+    private val curtainSafety = Runnable { hideCurtain() }
 
     /**
-     * Cadre rangé par le bouton « Masquer » : l'appli est en plein écran, la séance se suit avec
-     * l'affichage discret, et le bouton « Cinéma » du bandeau remet l'appli dans le cadre.
+     * Console rangée par le bouton « Plein écran » : l'appli est en plein écran, la séance se suit
+     * avec l'affichage discret, et le bouton « Console » du bandeau remet l'appli dans le cadre.
      */
     var cinemaParked = false
         private set
@@ -104,13 +108,7 @@ class RunBar(private val app: App) : RunSession.Listener {
         }
         attach(s)
         if (cinemaActive && !cinemaParked) {
-            if (frameSuspended) {
-                removeCinema()
-                removeBar()
-                removeDiscreet()
-            } else {
-                showCinema()
-            }
+            showCinema()
             return
         }
         removeCinema()
@@ -142,33 +140,127 @@ class RunBar(private val app: App) : RunSession.Listener {
         }
     }
 
-    /** Retire (vrai) ou remet (faux) le cadre, le temps que l'assistant replace les fenêtres. */
-    fun setFrameSuspended(on: Boolean) {
-        if (frameSuspended == on) return
-        frameSuspended = on
-        refresh()
+    // ---------- Fondu au noir ----------
+
+    /** Fondu lancé pour ouvrir l'écran de séance : c'est lui qui le lève en s'affichant. */
+    private var curtainForRunScreen = false
+
+    /** L'écran de séance est affiché : lève le fondu qu'il attendait. */
+    fun onRunScreenShown() {
+        if (!curtainForRunScreen) return
+        curtainForRunScreen = false
+        main.postDelayed({ hideCurtain() }, 120L)
     }
 
-    /** Bouton « Masquer » du cadre : affichage discret, et l'appli passe en plein écran. */
+    /** Vrai si la console (cadre autour de l'appli) est à l'écran. */
+    fun frameShown(): Boolean = band != null || topView != null
+
+    /**
+     * Fondu au noir, puis [then]. Sur l'image seule si la console est à l'écran (elle reste en place),
+     * sinon sur tout l'écran. Avec l'assistant, le noir passe aussi sur la barre d'état.
+     * Il laisse passer les appuis de l'assistant et disparaît tout seul au bout de 12 s au plus.
+     */
+    fun showCurtain(full: Boolean, then: () -> Unit = {}) {
+        if (curtain != null) {
+            then()
+            return
+        }
+        val l = cinemaLayout
+        val scr = CinemaLauncher.screen(app)
+        val box = if (!full && l != null && frameShown()) l.video else Box(0, 0, scr.w, scr.h)
+        val assist = CinemaAssistService.instance
+        val w = assist?.overlayWindowManager ?: wm
+        val v = View(themed).apply {
+            setBackgroundColor(Ui.BG)
+            alpha = 0f
+        }
+        val p = frameParams(box, assist != null).apply {
+            flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            format = PixelFormat.TRANSLUCENT
+            title = "TapisSync fondu"
+        }
+        try {
+            w.addView(v, p)
+        } catch (e: Exception) {
+            AppLog.add("Console", "Fondu impossible : ${e.message}")
+            then()
+            return
+        }
+        curtain = v
+        curtainWm = w
+        main.removeCallbacks(curtainSafety)
+        main.postDelayed(curtainSafety, 12_000L)
+        var called = false
+        val go = {
+            if (!called) {
+                called = true
+                then()
+            }
+        }
+        v.animate().alpha(1f).setDuration(CURTAIN_IN_MS).withEndAction { go() }.start()
+        // Si l'animation ne démarre pas (fenêtre pas encore dessinée), on continue quand même.
+        main.postDelayed({ go() }, CURTAIN_IN_MS + 150L)
+    }
+
+    /** Fin du fondu : l'image réapparaît. */
+    fun hideCurtain() {
+        val v = curtain ?: return
+        val w = curtainWm
+        curtain = null
+        curtainWm = null
+        main.removeCallbacks(curtainSafety)
+        v.animate().alpha(0f).setDuration(CURTAIN_OUT_MS).withEndAction {
+            try {
+                w?.removeView(v)
+            } catch (_: Exception) {
+            }
+        }.start()
+    }
+
+    /**
+     * Pendant que l'assistant replace les fenêtres, la console laisse passer ses appuis
+     * (elle reste affichée, posée par l'assistant, Android ne la compte pas comme un obstacle).
+     */
+    fun setFramePassThrough(on: Boolean) {
+        if (!frameTrusted) return
+        val l = cinemaLayout ?: return
+        for ((v, b) in listOf(topView to l.top, leftPillar to l.left, rightPillar to l.right, band to l.band)) {
+            if (v == null) continue
+            val p = frameParams(b, true)
+            if (on) p.flags = p.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            try {
+                frameWm?.updateViewLayout(v, p)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /** Bouton « Plein écran » de la console : fondu au noir, appli en plein écran, forme discrète. */
     fun hideCinema() {
         val pkg = cinemaPackage ?: return
         val l = cinemaLayout ?: return
         if (!cinemaActive) return
-        cinemaParked = true
-        discreet = true
-        removeCinema()
-        refresh()
-        CinemaLauncher.makeFullscreen(app, pkg, l)
+        showCurtain(full = true) {
+            cinemaParked = true
+            discreet = true
+            removeCinema()
+            CinemaLauncher.makeFullscreen(app, pkg, l) {
+                refresh()
+                hideCurtain()
+            }
+        }
     }
 
-    /** Bouton « Cinéma » du bandeau : l'appli revient dans le cadre. */
+    /** Bouton « Console » du bandeau : fondu au noir, l'appli revient au centre de la console. */
     fun showCinemaAgain() {
         val pkg = cinemaPackage ?: return
         if (!cinemaActive) return
         main.removeCallbacks(autoHide)
-        removeBar()
-        removeDiscreet()
-        CinemaLauncher.switchTo(app, pkg)
+        showCurtain(full = true) {
+            removeBar()
+            removeDiscreet()
+            CinemaLauncher.switchTo(app, pkg)
+        }
     }
 
     /** Fin du mode cinéma : retour à l'affichage discret. */
@@ -177,9 +269,9 @@ class RunBar(private val app: App) : RunSession.Listener {
         cinemaPackage = null
         cinemaLayout = null
         cinemaParked = false
-        frameSuspended = false
         removeCinema()
         refresh()
+        hideCurtain()
     }
 
     private fun attach(s: RunSession) {
@@ -240,7 +332,7 @@ class RunBar(private val app: App) : RunSession.Listener {
             w.addView(v, frameParams(b))
             true
         } catch (e: Exception) {
-            AppLog.add("Cinéma", "Cadre impossible : ${e.message}")
+            AppLog.add("Console", "Cadre impossible : ${e.message}")
             false
         }
     }
@@ -499,9 +591,23 @@ class RunBar(private val app: App) : RunSession.Listener {
     }
 
     private fun openRunScreen() {
-        app.startActivity(
-            Intent(app, RunActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT),
-        )
+        val open = {
+            app.startActivity(
+                Intent(app, RunActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT),
+            )
+        }
+        // Depuis la console : fondu au noir, l'écran de séance le dissipe en s'affichant.
+        if (cinemaActive && !cinemaParked) {
+            curtainForRunScreen = true
+            showCurtain(full = true) { open() }
+        } else {
+            open()
+        }
+    }
+
+    companion object {
+        private const val CURTAIN_IN_MS = 220L
+        private const val CURTAIN_OUT_MS = 380L
     }
 }
 
@@ -820,12 +926,12 @@ class BarView(
             contentDescription = "Passer en plein écran"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
         }
-        hide = small(Ui.button(ctx, "Masquer", primary = false) { onHide() }).apply {
-            contentDescription = if (cinema) "Masquer le cadre : appli en plein écran, affichage discret" else "Ranger le bandeau"
+        hide = small(Ui.button(ctx, if (cinema) "Plein écran" else "Masquer", primary = false) { onHide() }).apply {
+            contentDescription = if (cinema) "Appli en plein écran, séance en affichage discret" else "Ranger le bandeau"
         }
-        // Cadre rangé : retour de l'appli dans le cadre Cinéma.
-        cinemaButton = small(Ui.button(ctx, "Cinéma", primary = false) { onCinema() }).apply {
-            contentDescription = "Remettre l'appli dans le cadre de séance"
+        // Console rangée : retour de l'appli au centre de la console.
+        cinemaButton = small(Ui.button(ctx, "Console", primary = false) { onCinema() }).apply {
+            contentDescription = "Remettre l'appli au centre de la console de séance"
             visibility = View.GONE
         }
         val buttons = if (cinema) listOf(minus to 1f, plus to 1f, main to 1.4f, next to 1.2f, hide to 1.3f, expand to 0.9f)
