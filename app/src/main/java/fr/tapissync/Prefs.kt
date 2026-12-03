@@ -86,6 +86,17 @@ class Prefs(context: Context) {
         get() = p.getString("cinema_info", null)
         set(v) = p.edit().putString("cinema_info", v).apply()
 
+    /**
+     * Applis proposées en mode vidéo, dans l'ordre choisi.
+     * null = liste jamais modifiée : TapisSync propose les applis de vidéo et de musique détectées.
+     */
+    var videoApps: List<String>?
+        get() = p.getString("video_apps", null)?.split(',')?.filter { it.isNotBlank() }
+        set(v) {
+            if (v == null) p.edit().remove("video_apps").apply()
+            else p.edit().putString("video_apps", v.joinToString(",")).apply()
+        }
+
     /** Dernières applis ouvertes depuis « Vidéo », la plus récente en premier. */
     val recentMediaApps: List<String>
         get() = p.getString("media_recent", "").orEmpty().split(',').filter { it.isNotBlank() }

@@ -45,6 +45,13 @@ class RunBar(private val app: App) : RunSession.Listener {
             refresh()
         }
 
+    /** Vrai quand le choix des applis vidéo est ouvert : le cadre s'efface pour le laisser voir. */
+    var pickerVisible = false
+        set(v) {
+            field = v
+            refresh()
+        }
+
     private val wm = app.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val themed = ContextThemeWrapper(app, R.style.AppTheme)
     private val main = Handler(Looper.getMainLooper())
@@ -61,6 +68,12 @@ class RunBar(private val app: App) : RunSession.Listener {
         private set
     private var band: BarView? = null
     private var topView: CinemaTopView? = null
+    /** Gestionnaire de fenêtres du cadre : celui de l'assistant s'il est actif, sinon celui de l'appli. */
+    private var frameWm: WindowManager? = null
+    /** Cadre posé par l'assistant : au-dessus de la barre d'état, et il laisse passer les appuis à la demande. */
+    private var frameTrusted = false
+    /** Haut du cadre retiré un instant pour toucher la barre de titre de la fenêtre (sans assistant). */
+    private var topSuspended = false
     private var leftPillar: PillarView? = null
     private var rightPillar: PillarView? = null
 
@@ -78,7 +91,7 @@ class RunBar(private val app: App) : RunSession.Listener {
     /** Affiche la forme voulue selon la séance, l'écran visible et les réglages. */
     fun refresh() {
         val s = app.session
-        if (s == null || activityVisible || !app.prefs.barEnabled || !canDraw()) {
+        if (s == null || activityVisible || pickerVisible || !app.prefs.barEnabled || !canDraw()) {
             removeAll()
             return
         }
@@ -94,11 +107,50 @@ class RunBar(private val app: App) : RunSession.Listener {
 
     /** Une appli vient d'être ouverte dans la fenêtre [layout] : le cadre l'entoure. */
     fun startCinema(pkg: String, layout: CinemaLayout) {
+        val same = cinemaActive && cinemaLayout == layout
         cinemaFor = app.session
         cinemaPackage = pkg
         cinemaLayout = layout
+        if (same && topView != null) {
+            // Simple changement d'appli : le cadre reste en place, seule l'icône active change.
+            topView?.setCurrent(pkg)
+            return
+        }
         removeCinema()
         refresh()
+    }
+
+    /** L'assistant vient d'être activé ou arrêté : le cadre est reposé par le bon gestionnaire. */
+    fun onAssistChanged() {
+        main.post {
+            removeCinema()
+            refresh()
+        }
+    }
+
+    /**
+     * Laisse passer les appuis à travers le haut du cadre (vrai) ou les bloque à nouveau (faux),
+     * le temps que l'assistant touche la barre de titre de la fenêtre.
+     */
+    fun setTopPassThrough(on: Boolean) {
+        val l = cinemaLayout ?: return
+        if (frameTrusted) {
+            val v = topView ?: return
+            val p = frameParams(l.top, true)
+            if (on) p.flags = p.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            try {
+                frameWm?.updateViewLayout(v, p)
+            } catch (_: Exception) {
+            }
+        } else if (on) {
+            // Fenêtre ordinaire : Android bloquerait l'appui ; on la retire un instant.
+            topSuspended = true
+            removeFrame(topView)
+            topView = null
+        } else {
+            topSuspended = false
+            refresh()
+        }
     }
 
     /** Fin du mode cinéma : retour à l'affichage discret. */
@@ -138,10 +190,13 @@ class RunBar(private val app: App) : RunSession.Listener {
 
     // ---------- Cadre Cinéma ----------
 
-    /** Fenêtre posée à un endroit précis de l'écran, en pixels, sans tenir compte des barres système. */
-    private fun frameParams(b: Box) = WindowManager.LayoutParams(
+    /**
+     * Fenêtre posée à un endroit précis de l'écran, en pixels, sans tenir compte des barres système.
+     * Posée par l'assistant ([trusted]), elle passe aussi par-dessus la barre d'état et la barre de gestes.
+     */
+    private fun frameParams(b: Box, trusted: Boolean = frameTrusted) = WindowManager.LayoutParams(
         b.width, b.height,
-        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+        if (trusted) WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY else WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
         WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
         PixelFormat.OPAQUE,
@@ -160,8 +215,9 @@ class RunBar(private val app: App) : RunSession.Listener {
 
     private fun addFrame(v: View, b: Box): Boolean {
         if (b.width <= 0 || b.height <= 0) return false
+        val w = frameWm ?: return false
         return try {
-            wm.addView(v, frameParams(b))
+            w.addView(v, frameParams(b))
             true
         } catch (e: Exception) {
             AppLog.add("Cinéma", "Cadre impossible : ${e.message}")
@@ -169,11 +225,32 @@ class RunBar(private val app: App) : RunSession.Listener {
         }
     }
 
+    private fun removeFrame(v: View?) {
+        if (v == null) return
+        try {
+            (frameWm ?: wm).removeView(v)
+        } catch (_: Exception) {
+        }
+    }
+
+    /** Applis du mode vidéo à afficher en haut du cadre. */
+    private fun frameApps(): List<FrameApp> = try {
+        CinemaLauncher.favoriteApps(app).map { FrameApp(it.packageName, it.label, it.icon) }
+    } catch (_: Exception) {
+        emptyList()
+    }
+
     private fun showCinema() {
         removeBar()
         removeDiscreet()
         val s = attached ?: return
         val l = cinemaLayout ?: return
+        if (leftPillar == null && rightPillar == null && band == null && topView == null) {
+            // Nouveau cadre : posé par l'assistant s'il est actif (par-dessus la barre d'état).
+            val assist = CinemaAssistService.instance
+            frameWm = assist?.overlayWindowManager ?: wm
+            frameTrusted = assist != null
+        }
         if (leftPillar == null) {
             val v = PillarView(themed, PillarView.Kind.SPEED)
             if (addFrame(v, l.left)) leftPillar = v
@@ -182,9 +259,17 @@ class RunBar(private val app: App) : RunSession.Listener {
             val v = PillarView(themed, PillarView.Kind.REMAINING)
             if (addFrame(v, l.right)) rightPillar = v
         }
-        if (topView == null) {
-            val v = CinemaTopView(themed, l.statusPx, l.top.height)
-            v.bind(s)
+        if (topView == null && !topSuspended) {
+            val v = CinemaTopView(
+                themed,
+                statusPx = if (frameTrusted) 0 else l.statusPx,
+                totalPx = l.top.height,
+                showClock = frameTrusted,
+                apps = frameApps(),
+                onPick = { pkg -> CinemaLauncher.switchTo(app, pkg) },
+                onMore = { CinemaPickerActivity.show(app) },
+            )
+            v.bind(s, cinemaPackage)
             if (addFrame(v, l.top)) topView = v
         }
         if (band == null) {
@@ -205,14 +290,16 @@ class RunBar(private val app: App) : RunSession.Listener {
     }
 
     private fun removeCinema() {
-        remove(topView)
+        removeFrame(topView)
         topView = null
-        remove(band)
+        removeFrame(band)
         band = null
-        remove(leftPillar)
+        removeFrame(leftPillar)
         leftPillar = null
-        remove(rightPillar)
+        removeFrame(rightPillar)
         rightPillar = null
+        frameWm = null
+        frameTrusted = false
     }
 
     // ---------- Forme complète ----------
@@ -365,7 +452,7 @@ class RunBar(private val app: App) : RunSession.Listener {
         }
         val e = s.engine
         val stepChanged = e.index != lastIndex
-        if (band != null || leftPillar != null) {
+        if (band != null || leftPillar != null || topSuspended) {
             // Cadre Cinéma : il reste en place jusqu'au bout, bilan compris.
             if (stepChanged) {
                 lastIndex = e.index

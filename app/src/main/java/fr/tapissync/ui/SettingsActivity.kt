@@ -41,6 +41,8 @@ class SettingsActivity : Activity() {
     private lateinit var cinemaSize: SeekBar
     private lateinit var cinemaSizeLabel: TextView
     private lateinit var cinemaStatus: Ui.StatusLine
+    private lateinit var assistStatus: Ui.StatusLine
+    private lateinit var assistButton: android.widget.Button
     private lateinit var beep: Switch
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -164,6 +166,20 @@ class SettingsActivity : Activity() {
             Ui.text(this, "Si la tablette refuse la fenêtre : Paramètres › Options pour les développeurs › Activer les fenêtres de format libre et Forcer le redimensionnement des activités, puis redémarre la tablette.", 14f, Ui.MUTED),
             this, 6,
         )
+        c8.addSpaced(Ui.button(this, "Choisir les applis du mode vidéo", primary = false) {
+            CinemaPickerActivity.show(this, edit = true)
+        }, this, 14)
+        c8.addSpaced(Ui.label(this, "Assistant du mode vidéo", 19f), this, 18)
+        c8.addSpaced(
+            Ui.text(this, "Pour passer d'une appli à l'autre d'un appui sur son icône en haut du cadre : l'assistant réduit l'appli précédente avant d'ouvrir la suivante, sinon Android ouvre la nouvelle fenêtre décalée. Il pose aussi le cadre par-dessus la barre d'état. Il s'active dans les réglages d'accessibilité et ne lit pas le contenu des applis.", 14f, Ui.MUTED),
+            this, 4,
+        )
+        assistStatus = Ui.status(this)
+        c8.addSpaced(assistStatus, this, 10)
+        assistButton = Ui.button(this, "Activer l'assistant", primary = false) {
+            CinemaPickerActivity.openAccessibilitySettings(this)
+        }
+        c8.addSpaced(assistButton, this, 10)
         root.addSpaced(c8, this, 12)
         updateCinemaSize()
         updateCinemaStatus()
@@ -201,6 +217,17 @@ class SettingsActivity : Activity() {
             if (ok) Ui.OK else Ui.WARN,
         )
         overlayButton.visibility = if (ok) android.view.View.GONE else android.view.View.VISIBLE
+        val assistOn = CinemaAssistService.instance != null
+        val assistChecked = CinemaAssistService.isEnabled(this)
+        assistStatus.set(
+            when {
+                assistOn -> "Assistant actif"
+                assistChecked -> "Assistant activé, en attente de démarrage"
+                else -> "Assistant non activé"
+            },
+            if (assistOn) Ui.OK else Ui.MUTED,
+        )
+        assistButton.text = if (assistOn || assistChecked) "Réglages d'accessibilité" else "Activer l'assistant"
     }
 
     private fun updateCinemaSize() {

@@ -255,7 +255,25 @@ class ScreensTest {
                 v.draw(c)
                 c.restore()
             }
-            place(fr.tapissync.ui.CinemaTopView(themed, l.statusPx, l.top.height).apply { bind(s) }, l.top)
+            // Icônes factices des applis du mode vidéo (aucune appli installée sous Robolectric).
+            fun icon(color: Int) = android.graphics.drawable.GradientDrawable().apply {
+                shape = android.graphics.drawable.GradientDrawable.OVAL
+                setColor(color)
+            }
+            val apps = listOf(
+                fr.tapissync.ui.FrameApp("com.kinomap", "Kinomap", icon(0xFF2E7D32.toInt())),
+                fr.tapissync.ui.FrameApp("com.netflix", "Netflix", icon(0xFFE50914.toInt())),
+                fr.tapissync.ui.FrameApp("com.youtube", "YouTube", icon(0xFFFF0000.toInt())),
+                fr.tapissync.ui.FrameApp("com.spotify", "Spotify", icon(0xFF1DB954.toInt())),
+            )
+            // Avec l'assistant (2e capture) : le haut du cadre couvre la barre d'état et affiche l'heure.
+            val trusted = announce
+            place(
+                fr.tapissync.ui.CinemaTopView(
+                    themed, if (trusted) 0 else l.statusPx, l.top.height, trusted, apps, {}, {},
+                ).apply { bind(s, "com.kinomap") },
+                l.top,
+            )
             place(PillarView(themed, PillarView.Kind.SPEED).apply { update(s) }, l.left)
             place(PillarView(themed, PillarView.Kind.REMAINING).apply { update(s) }, l.right)
             val band = BarView(themed, onOpen = {}, cinema = true)
@@ -265,10 +283,12 @@ class ScreensTest {
             place(band, l.band)
 
             // Ce qu'Android dessine par-dessus : icônes de la barre d'état, barre de gestes.
-            val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFFFFF.toInt(); textSize = 14 * d }
-            c.drawText("13:51", 12 * d, 17 * d, text)
-            val handle = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xCCFFFFFF.toInt() }
-            c.drawRoundRect(cx - 54 * d, dm.heightPixels - 10 * d, cx + 54 * d, dm.heightPixels - 6 * d, 2 * d, 2 * d, handle)
+            if (!trusted) {
+                val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFFFFF.toInt(); textSize = 14 * d }
+                c.drawText("13:51", 12 * d, 17 * d, text)
+                val handle = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xCCFFFFFF.toInt() }
+                c.drawRoundRect(cx - 54 * d, dm.heightPixels - 10 * d, cx + 54 * d, dm.heightPixels - 6 * d, 2 * d, 2 * d, handle)
+            }
             FileOutputStream(File(dir, if (announce) "$name-etape.png" else "$name.png")).use {
                 bmp.compress(Bitmap.CompressFormat.PNG, 100, it)
             }

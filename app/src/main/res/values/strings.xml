@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">TapisSync</string>
+    <string name="assist_label">TapisSync : assistant du mode vidéo</string>
+    <string name="assist_summary">Passe d\'une appli vidéo à l\'autre dans le cadre de séance</string>
+    <string name="assist_description">Pendant une séance en mode vidéo, l\'assistant réduit l\'appli de vidéo précédente avant d\'ouvrir la suivante, pour que chaque appli s\'ouvre pile dans le cadre. Il affiche aussi le cadre par-dessus la barre d\'état. Il ne lit pas le contenu des applis et n\'envoie rien.</string>
 </resources>

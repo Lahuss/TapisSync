@@ -80,6 +80,20 @@
             android:supportsPictureInPicture="true"
             android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|keyboardHidden" />
 
+        <!-- Assistant du mode vidéo (à activer dans Paramètres › Accessibilité) -->
+        <service
+            android:name=".ui.CinemaAssistService"
+            android:exported="true"
+            android:label="@string/assist_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/cinema_assist" />
+        </service>
+
         <service
             android:name=".run.WorkoutService"
             android:exported="false"

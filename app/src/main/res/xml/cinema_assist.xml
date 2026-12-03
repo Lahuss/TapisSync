@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Assistant du mode vidéo : voit les fenêtres ouvertes et touche le bouton « Réduire »
+     de l'appli précédente quand on passe à une autre. Il ne lit ni n'envoie aucun contenu. -->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:description="@string/assist_description"
+    android:summary="@string/assist_summary"
+    android:accessibilityEventTypes="typeWindowsChanged"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagDefault|flagRetrieveInteractiveWindows"
+    android:canRetrieveWindowContent="true"
+    android:canPerformGestures="true"
+    android:notificationTimeout="250" />
