@@ -21,6 +21,12 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.14.3
+      # Android simulé des tests (téléchargé par Robolectric) : gardé d'un build à l'autre,
+      # pour ne plus dépendre d'un téléchargement qui échoue parfois.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-4.14.1-sdk34
       - name: Tests et compilation
         shell: bash
         run: gradle --no-daemon assembleRelease testReleaseUnitTest --continue 2>&1 | tee build.log
