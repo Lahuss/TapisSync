@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="fr.tapissync.RunSessionTest" tests="7" skipped="0" failures="0" errors="0" timestamp="2026-12-03T14:42:01.371Z" hostname="runnervm3lb7s" time="6.542">
+  <properties/>
+  <testcase name="consoleStopLaterPausesThenBeltRestartResumes" classname="fr.tapissync.RunSessionTest" time="6.347"/>
+  <testcase name="stopSignalDuringStartupIsIgnored" classname="fr.tapissync.RunSessionTest" time="0.034"/>
+  <testcase name="treadmillStartSpeedIsNotTakenAsManualChange" classname="fr.tapissync.RunSessionTest" time="0.037"/>
+  <testcase name="consoleSpeedChangeLaterIsKeptForTheStep" classname="fr.tapissync.RunSessionTest" time="0.038"/>
+  <testcase name="appPauseIsNotUndoneByBeltData" classname="fr.tapissync.RunSessionTest" time="0.03"/>
+  <testcase name="safetyKeyAlwaysPauses" classname="fr.tapissync.RunSessionTest" time="0.027"/>
+  <testcase name="startRestoreIsSentOnlyOnce" classname="fr.tapissync.RunSessionTest" time="0.027"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>
