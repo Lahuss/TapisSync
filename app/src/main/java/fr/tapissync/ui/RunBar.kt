@@ -171,6 +171,43 @@ class RunBar(private val app: App) : RunSession.Listener {
         CinemaLauncher.switchTo(app, pkg)
     }
 
+    /** Fin du mode cinéma : retour à l'affichage discret. */
+    fun stopCinema() {
+        cinemaFor = null
+        cinemaPackage = null
+        cinemaLayout = null
+        cinemaParked = false
+        frameSuspended = false
+        removeCinema()
+        refresh()
+    }
+
+    private fun attach(s: RunSession) {
+        if (attached === s) return
+        attached?.listeners?.remove(this)
+        s.listeners.add(this)
+        attached = s
+        discreet = true
+        lastIndex = s.engine.index
+        view?.bind(s)
+        strip?.setPlan(s.engine.steps)
+    }
+
+    private fun overlayParams(w: Int, h: Int, gravity: Int, touchable: Boolean = true) = WindowManager.LayoutParams(
+        w, h,
+        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+        // Ne prend ni le clavier ni les touches hors de la fenêtre : l'appli dessous reste utilisable.
+        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+            (if (touchable) 0 else WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE),
+        PixelFormat.TRANSLUCENT,
+    ).apply {
+        this.gravity = gravity
+        title = "TapisSync"
+        // Android ne laisse les appuis traverser une fenêtre d'une autre appli que si elle
+        // est assez transparente (0,8 au plus) : la ligne de progression reste donc à 0,8.
+        if (!touchable) alpha = 0.8f
+    }
+
     // ---------- Cadre Cinéma ----------
 
     /**
